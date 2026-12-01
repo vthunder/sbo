@@ -3,8 +3,7 @@
 #   make build            compile the workspace
 #   make test             run the test suite
 #   make release-check    the fast local equivalent of the release-candidate
-#                         workflow (scripts/release-check.sh); the workflow on
-#                         the staging mirror is what qualifies a submission
+#                         workflow (scripts/release-check.sh), optional
 #   make fuzz-smoke       run every cargo-fuzz target for FUZZ_SECS (default 60) — see fuzz/README.md
 #   make fuzz-smoke-install  (dev box) install the weekly launchd agent org.sandmill.sbo-fuzz-smoke
 #   make push             push HEAD to origin

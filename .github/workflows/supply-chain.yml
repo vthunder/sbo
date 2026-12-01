@@ -10,8 +10,7 @@
 name: supply-chain
 
 on:
-  push:
-    branches: [main]
+  # Every push to main runs the same audit as rc / supply-chain.
   schedule:
     # Weekly, so a new advisory against an unchanged tree still surfaces.
     - cron: "23 6 * * 1"

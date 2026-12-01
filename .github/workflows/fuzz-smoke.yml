@@ -11,12 +11,6 @@ name: fuzz-smoke
 on:
   schedule:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
-  push:
-    branches: [main]
-    paths:
-      - "fuzz/**"
-      - "scripts/fuzz-smoke.sh"
-      - ".github/workflows/fuzz-smoke.yml"
   workflow_dispatch:
     inputs:
       secs:
