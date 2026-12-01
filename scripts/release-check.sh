@@ -7,8 +7,8 @@
 #   scripts/release-check.sh                                # repo root, clean tree
 #   RELEASE_CHECK_SKIP="fuzz" scripts/release-check.sh      # space-separated step names to skip (dev only)
 #
-# It does NOT qualify a submission: the release-candidate workflow on the
-# staging mirror does (sandmill-infra/ip-approval/PLAN.md). Two things only
+# Optional pre-flight: the release-candidate workflow runs on every push to
+# main and is the real check. Two things only
 # CI does: the production image build + smoke (rc / image sbo-daemon, no
 # docker here) and the network-less sandbox around the tests.
 #
