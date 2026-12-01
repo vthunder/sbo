@@ -49,7 +49,7 @@ env:
 jobs:
   rust:
     name: rc / rust
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # ubuntu-latest is 26.04 (GCC 15): bundled rocksdb 8.10 does not compile there
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The same toolchain as the daemon image's builder stage; checked below.
@@ -112,7 +112,7 @@ jobs:
 
   supply-chain:
     name: rc / supply-chain
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # ubuntu-latest is 26.04 (GCC 15): bundled rocksdb 8.10 does not compile there
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,7 +145,7 @@ jobs:
   # dev box, where a new crash becomes a finding, not a blocked merge.
   fuzz:
     name: rc / fuzz
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # ubuntu-latest is 26.04 (GCC 15): bundled rocksdb 8.10 does not compile there
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -189,7 +189,7 @@ jobs:
   # instead of at deploy.
   image:
     name: rc / image sbo-daemon
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # ubuntu-latest is 26.04 (GCC 15): bundled rocksdb 8.10 does not compile there
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
