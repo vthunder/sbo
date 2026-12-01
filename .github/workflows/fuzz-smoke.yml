@@ -35,7 +35,7 @@ env:
 
 jobs:
   fuzz-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # ubuntu-latest is 26.04 (GCC 15): bundled rocksdb 8.10 does not compile there
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
