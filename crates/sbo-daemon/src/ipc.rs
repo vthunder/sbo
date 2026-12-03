@@ -128,13 +128,17 @@ impl Response {
 fn bind_owner_only(path: &std::path::Path) -> crate::Result<UnixListener> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let err = |what: &str, e: std::io::Error| crate::DaemonError::Ipc(format!("{what}: {e}"));
+    // A bare file name binds in the working directory, which is not ours to
+    // lock down; only an explicit parent is made owner-only.
     let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        Some(p) if !p.as_os_str().is_empty() => {
+            if let Err(e) = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)) {
+                tracing::warn!("could not make {} owner-only: {}", p.display(), e);
+            }
+            p.to_path_buf()
+        }
         _ => PathBuf::from("."),
     };
-    if let Err(e) = std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)) {
-        tracing::warn!("could not make {} owner-only: {}", parent.display(), e);
-    }
     // Short names: the staging path must fit sun_path (104 bytes on macOS).
     let staging = parent.join(format!(".ipc{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
