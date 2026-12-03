@@ -148,6 +148,7 @@ fn compute_transition_root(prev_root: [u8; 32], actions_data: &[u8]) -> [u8; 32]
 fn verify_proof(
     sbop: &sbo_core::proof::SbopMessage,
     state_db: &StateDb,
+    accept_dev_proofs: bool,
 ) -> Result<bool, crate::DaemonError> {
     // Basic range validation
     if sbop.block_to < sbop.block_from {
@@ -186,10 +187,15 @@ fn verify_proof(
     // Check receipt format based on receipt_kind
     match sbop.receipt_kind.as_str() {
         "composite" | "succinct" | "groth16" => {
-            // Dev mode proofs start with "DEV:"
+            // Dev mode proofs start with "DEV:" and prove nothing: anyone can
+            // post one. Only a node configured for dev proofs counts them.
             if sbop.receipt_bytes.starts_with(b"DEV:") {
-                tracing::debug!("Verified dev mode proof for blocks {}-{}", sbop.block_from, sbop.block_to);
-                return Ok(true);
+                if accept_dev_proofs {
+                    tracing::debug!("Accepted dev mode proof for blocks {}-{} (prover.dev_mode)", sbop.block_from, sbop.block_to);
+                    return Ok(true);
+                }
+                tracing::warn!("Rejected dev mode proof for blocks {}-{}: prover.dev_mode is off", sbop.block_from, sbop.block_to);
+                return Ok(false);
             }
 
             // Production zkVM proof verification
@@ -432,11 +438,20 @@ pub struct SyncEngine {
     /// Mempool overlay shared with the HTTP/IPC read path. When a write
     /// confirms, its shadow is evicted here (reconciliation).
     pending: crate::pending::SharedPending,
+    /// Count "DEV:" receipts as verified (prover.dev_mode). Off by default:
+    /// a dev receipt is not a proof, and anyone can post one.
+    accept_dev_proofs: bool,
 }
 
 impl SyncEngine {
     pub fn new(lc: LcManager, rpc: RpcClient, verbose_raw: bool, verbose_rpc_decode: bool, light_mode: bool, rpc_only: bool, pending: crate::pending::SharedPending) -> Self {
-        Self { lc, rpc, verbose_raw, verbose_rpc_decode, light_mode, rpc_only, state_dbs: HashMap::new(), pending }
+        Self { lc, rpc, verbose_raw, verbose_rpc_decode, light_mode, rpc_only, state_dbs: HashMap::new(), pending, accept_dev_proofs: false }
+    }
+
+    /// Accept "DEV:" receipts as verified; for nodes running a dev-mode prover.
+    pub fn with_dev_proofs(mut self, on: bool) -> Self {
+        self.accept_dev_proofs = on;
+        self
     }
 
     /// Get or open StateDb for a repo by URI
@@ -618,6 +633,7 @@ impl SyncEngine {
                             // Verify and store proof for each matching repo
                             let matching_repos = repos.get_by_app_id(tx.app_id);
                             let light_mode = self.light_mode; // Copy to avoid borrow checker issues
+                            let accept_dev_proofs = self.accept_dev_proofs;
                             for repo in matching_repos {
                                 let resolved_uri = repo.uri.to_string();
                                 let display_uri = &repo.display_uri;
@@ -657,7 +673,7 @@ impl SyncEngine {
                                         }
                                     } else {
                                         // Normal mode: verify against existing state
-                                        match verify_proof(&sbop, state_db) {
+                                        match verify_proof(&sbop, state_db, accept_dev_proofs) {
                                             Ok(v) => v,
                                             Err(e) => {
                                                 tracing::warn!(
@@ -1533,5 +1549,31 @@ impl SyncEngine {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod dev_proof_tests {
+    use super::*;
+
+    fn dev_sbop() -> sbo_core::proof::SbopMessage {
+        sbo_core::proof::SbopMessage {
+            version: "0.1".into(),
+            block_from: 1,
+            block_to: 1,
+            receipt_kind: "composite".into(),
+            receipt_bytes: b"DEV:anyone-can-write-this".to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_dev_receipt_is_not_verified_unless_dev_proofs_are_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = StateDb::open(dir.path()).unwrap();
+        // State exists for the claimed blocks, so only the receipt decides.
+        db.record_state_root(0, [1u8; 32]).unwrap();
+        db.record_state_root(1, [2u8; 32]).unwrap();
+        assert!(!verify_proof(&dev_sbop(), &db, false).unwrap());
+        assert!(verify_proof(&dev_sbop(), &db, true).unwrap());
     }
 }

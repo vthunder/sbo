@@ -1659,7 +1659,8 @@ async fn run_daemon(config: Config, verbose: VerboseFlags, debug: DebugFlags) ->
                 light_mode,
                 rpc_only,
                 pending_for_sync.clone(),
-            );
+            )
+            .with_dev_proofs(prover_config.dev_mode);
 
             // Sweep mempool overlay entries whose writes never confirmed (TTL).
             {
