@@ -118,6 +118,43 @@ impl Response {
     }
 }
 
+/// Bind the IPC socket so it never exists at `path` with a wider mode than
+/// 0600 (D20 / W5-8, Q22 a). Every command needs only socket access, and
+/// `bind` also `listen`s, so a socket briefly left at the umask's mode (0755)
+/// could queue another uid's connection that `accept` later serves. Instead
+/// the socket is bound inside a fresh owner-only (0700) directory, chmod'ed
+/// 0600 there, then renamed into place. The parent is made owner-only too;
+/// same-uid callers (the CLI) keep full access.
+fn bind_owner_only(path: &std::path::Path) -> crate::Result<UnixListener> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let err = |what: &str, e: std::io::Error| crate::DaemonError::Ipc(format!("{what}: {e}"));
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    if let Err(e) = std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)) {
+        tracing::warn!("could not make {} owner-only: {}", parent.display(), e);
+    }
+    // Short names: the staging path must fit sun_path (104 bytes on macOS).
+    let staging = parent.join(format!(".ipc{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&staging)
+        .map_err(|e| err("Failed to create socket staging dir", e))?;
+    let staged = staging.join("s");
+    let bound = UnixListener::bind(&staged)
+        .map_err(|e| err("Failed to bind socket", e))
+        .and_then(|l| {
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| err("Failed to chmod socket", e))?;
+            std::fs::rename(&staged, path).map_err(|e| err("Failed to move socket into place", e))?;
+            Ok(l)
+        });
+    let _ = std::fs::remove_dir_all(&staging);
+    bound
+}
+
 /// IPC server
 pub struct IpcServer {
     socket_path: PathBuf,
@@ -144,27 +181,7 @@ impl IpcServer {
             std::fs::create_dir_all(parent)?;
         }
 
-        let listener = UnixListener::bind(&self.socket_path)
-            .map_err(|e| crate::DaemonError::Ipc(format!("Failed to bind socket: {}", e)))?;
-
-        // D20 / W5-8 (Q22 a): every command needs only socket access, so the
-        // socket is owner-only (and its directory owner-only) right after the
-        // bind — the process umask gave it 0755. Same-uid callers (the CLI)
-        // keep full access. The window between bind and chmod is closed by
-        // never accepting a connection before this point.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&self.socket_path, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| crate::DaemonError::Ipc(format!("Failed to chmod socket: {}", e)))?;
-            if let Some(parent) = self.socket_path.parent() {
-                if let Err(e) =
-                    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-                {
-                    tracing::warn!("could not make {} owner-only: {}", parent.display(), e);
-                }
-            }
-        }
+        let listener = bind_owner_only(&self.socket_path)?;
 
         tracing::info!("IPC server listening on {}", self.socket_path.display());
 

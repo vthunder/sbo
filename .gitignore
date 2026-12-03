@@ -11,7 +11,7 @@ crates/sbo-wasm/pkg/
 fuzz/corpus/
 fuzz/artifacts/
 fuzz/target/
-
-# proptest failure-persistence files (audit 2026-11 WS3): regenerated locally, never committed
-*.proptest-regressions
 fuzz/fuzz-*.log
+
+# proptest-regressions/*.txt are COMMITTED: a shrunk failure seed must replay
+# in CI and for everyone else (do not ignore them)

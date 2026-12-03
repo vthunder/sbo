@@ -11,6 +11,8 @@ use sbo_core::crypto::{ContentHash, PublicKey, Signature, SigningKey};
 use sbo_core::message::{verify_message, Action, Id, Message, ObjectType, Path};
 use sbo_core::wire;
 
+mod fixed_clock;
+
 /// The pre-regenesis live genesis (app 506 v5). Kept only for the tests that
 /// pin its historical hash; it is not a genesis under the strict bootstrap
 /// window (Q33 (b)), see `d5_the_v5_live_batch_is_not_a_genesis_under_the_strict_window`.
@@ -587,6 +589,7 @@ mod device {
         effective_author, verify_device_attribution, verify_device_attribution_with_provider_key,
     };
     use chrono::Duration;
+    use super::fixed_clock::{self, NOW};
 
     const AUD: &str = "sbo+raw://avail:turing:506/";
 
@@ -600,10 +603,15 @@ mod device {
         let idp = KeyPair::generate();
         let access = KeyPair::generate();
         let config = KeyPair::generate();
+        // Re-signed on the fixed clock: a `now` read separately from the
+        // wall clock could straddle a second boundary against `iat`.
         let access_cert = AccessCert::create(iss, grantee, Holder::new("svc.a").unwrap(), &access.public_key(), Duration::hours(24), &idp, None).unwrap();
+        let access_cert = fixed_clock::access_cert_at(access_cert, NOW, &idp);
         let config_cert = DeviceCert::create(iss, &config.public_key(), Purpose::Authorization, Holder::new("br.main").unwrap(), config_identities, Duration::days(90), &idp, None).unwrap();
+        let config_cert = fixed_clock::device_cert_at(config_cert, NOW, &idp);
         let warrant = Warrant::create(grantor, grantee, HolderMatcher::new("svc.a").unwrap(), AUD, vec!["action:post".into()], Duration::days(90), &config, None).unwrap();
-        let assertion = Assertion::create(AUD, Duration::days(1), &access).unwrap();
+        let warrant = fixed_clock::warrant_at(warrant, NOW, &config);
+        let assertion: Assertion = fixed_clock::assertion_at(AUD, NOW, Duration::days(1).num_seconds(), &access);
         Fx { pres: AccessPresentation { access_cert, assertion, warrant, config_cert }, idp, access }
     }
 
@@ -613,7 +621,7 @@ mod device {
 
     #[test]
     fn i17_envelope_key_must_equal_the_access_cert_key() {
-        let now = chrono::Utc::now().timestamp();
+        let now = NOW;
         let fx = fixture("d.example", "alice@d.example", "alice@d.example", vec!["alice@d.example".into()]);
         let pk = fx.access.public_key().to_base64();
         let other = KeyPair::generate().public_key().to_base64();
@@ -624,7 +632,7 @@ mod device {
 
     #[test]
     fn i17_issuer_must_be_authoritative_for_grantee_and_grantor_or_a_pinned_broker() {
-        let now = chrono::Utc::now().timestamp();
+        let now = NOW;
         // Issuer `broker.example` vouches for `alice@other.example`.
         let fx = fixture("broker.example", "alice@other.example", "alice@other.example", vec!["alice@other.example".into()]);
         let pk = fx.access.public_key().to_base64();
@@ -637,7 +645,7 @@ mod device {
 
     #[test]
     fn i16_inclusion_time_outside_the_dnssec_window_rejects() {
-        let now = chrono::Utc::now().timestamp();
+        let now = NOW;
         let fx = fixture("d.example", "alice@d.example", "alice@d.example", vec!["alice@d.example".into()]);
         let pk = fx.access.public_key().to_base64();
         let r = verify(fx, &pk, AUD, now, (now + 100, now + 200), &TrustAnchors::default());
@@ -646,7 +654,7 @@ mod device {
 
     #[test]
     fn i18_wrong_audience_rejects() {
-        let now = chrono::Utc::now().timestamp();
+        let now = NOW;
         let fx = fixture("d.example", "alice@d.example", "alice@d.example", vec!["alice@d.example".into()]);
         let pk = fx.access.public_key().to_base64();
         let r = verify(fx, &pk, "sbo+raw://avail:turing:507/", now, (now - 10, now + 10), &TrustAnchors::default());
@@ -659,7 +667,7 @@ mod device {
     /// lives; sbo only consumes the presentation.
     #[test]
     fn subaddressed_grantor_is_covered_by_the_base_config_cert() {
-        let now = chrono::Utc::now().timestamp();
+        let now = NOW;
         let fx = fixture("d.example", "bot@d.example", "alice+bot@d.example", vec!["alice@d.example".into()]);
         let pk = fx.access.public_key().to_base64();
         let a = verify(fx, &pk, AUD, now, (now - 10, now + 10), &TrustAnchors::default()).unwrap();
@@ -685,11 +693,14 @@ mod device {
         let access = KeyPair::generate();
         let config = KeyPair::generate();
         let access_cert = AccessCert::create("a.example", "svc@a.example", Holder::new("svc.a").unwrap(), &access.public_key(), Duration::hours(24), &idp_a, None).unwrap();
+        let access_cert = fixed_clock::access_cert_at(access_cert, NOW, &idp_a);
         let config_cert = DeviceCert::create("b.example", &config.public_key(), Purpose::Authorization, Holder::new("br.main").unwrap(), vec!["dan@b.example".into()], Duration::days(90), &idp_b, None).unwrap();
+        let config_cert = fixed_clock::device_cert_at(config_cert, NOW, &idp_b);
         let warrant = Warrant::create("dan@b.example", "svc@a.example", HolderMatcher::new("svc.a").unwrap(), AUD, vec!["action:post".into()], Duration::days(90), &config, None).unwrap();
-        let assertion = Assertion::create(AUD, Duration::days(1), &access).unwrap();
+        let warrant = fixed_clock::warrant_at(warrant, NOW, &config);
+        let assertion: Assertion = fixed_clock::assertion_at(AUD, NOW, Duration::days(1).num_seconds(), &access);
         let pres = AccessPresentation { access_cert, assertion, warrant, config_cert };
-        let now = chrono::Utc::now().timestamp();
+        let now = NOW;
         let r = verify_device_attribution(&access.public_key().to_base64(), &pres.encode(), |_iss| None, AUD, now, None, &TrustAnchors::default());
         assert!(matches!(r, Err(AttributionError::MissingIssuerEvidence(_))), "{r:?}");
     }

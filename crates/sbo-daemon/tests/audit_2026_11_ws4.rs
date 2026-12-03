@@ -655,11 +655,12 @@ async fn d20_ipc_socket_is_owner_only() {
     let task = tokio::spawn(async move {
         let _ = server.run(|_req| async { sbo_daemon::ipc::Response::error("n/a") }).await;
     });
-    for _ in 0..50 {
-        if sock.exists() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    // The socket is renamed into place already 0600, so the FIRST mode ever
+    // observed at the path must be 0600 (no bind→chmod window). Generous
+    // deadline for loaded CI runners.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !sock.exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
     let mode = std::fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
     task.abort();

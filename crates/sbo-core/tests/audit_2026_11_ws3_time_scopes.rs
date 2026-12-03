@@ -4,6 +4,7 @@
 //! narrowing (threat model I19, I22, I24, I25, I26; WS1 leads D22, D28).
 
 mod audit_2026_11_ws3_support;
+mod fixed_clock;
 
 use proptest::prelude::*;
 use sbo_core::attribution::{check_domain_binding, AttributionError, TrustAnchors};
@@ -14,7 +15,6 @@ use sbo_core::device_attribution::{effective_author, verify_device_attribution_w
 use sbo_core::hlc::{lww_wins, Hlc, LwwKey, DEFAULT_MAX_AUTHORING_LAG_MS, DEFAULT_SKEW_TOLERANCE_MS};
 use sbo_core::schema::{parse_attestation, parse_collection, validate_collection, Attestation};
 use sbo_core::uri::SboRawUri;
-use std::time::{Duration, Instant};
 
 fn cfg() -> ProptestConfig {
     ProptestConfig { cases: 256, ..ProptestConfig::default() }
@@ -216,11 +216,15 @@ fn presentation(now: i64, assertion_secs: i64) -> (AccessPresentation, KeyPair, 
     let access = KeyPair::generate();
     let config = KeyPair::generate();
     let day = chrono::Duration::days(1);
-    let _ = now;
+    // Created on the wall clock, then re-signed on the fixed `now` so the
+    // proptest is deterministic (and its regression seeds replay).
     let access_cert = AccessCert::create(IDP, EMAIL, Holder::new("h").unwrap(), &access.public_key(), day, &idp, None).unwrap();
+    let access_cert = fixed_clock::access_cert_at(access_cert, now, &idp);
     let config_cert = DeviceCert::create(IDP, &config.public_key(), Purpose::Authorization, Holder::new("h").unwrap(), vec![EMAIL.into()], day, &idp, None).unwrap();
+    let config_cert = fixed_clock::device_cert_at(config_cert, now, &idp);
     let warrant = Warrant::create(EMAIL, EMAIL, HolderMatcher::new("h").unwrap(), AUD, vec!["action:post".into()], day, &config, None).unwrap();
-    let assertion = Assertion::create(AUD, chrono::Duration::seconds(assertion_secs), &access).unwrap();
+    let warrant = fixed_clock::warrant_at(warrant, now, &config);
+    let assertion: Assertion = fixed_clock::assertion_at(AUD, now, assertion_secs, &access);
     let key = format!("ed25519:{}", hex::encode(access.public_key().as_bytes()));
     (AccessPresentation { access_cert, assertion, warrant, config_cert }, idp, key)
 }
@@ -233,7 +237,7 @@ proptest! {
     /// an empty intersection rejects.
     #[test]
     fn attribution_window_is_the_intersection(lo in -600i64..600, len in 0i64..1200, t_off in -700i64..1900) {
-        let now = chrono::Utc::now().timestamp();
+        let now = fixed_clock::NOW;
         let (pres, idp, key) = presentation(now, 300);
         let (inc, exp) = (now + lo, now + lo + len);
         let t = now + t_off;
@@ -263,7 +267,7 @@ proptest! {
     /// one expired at authoring does not — the clock is never the wall clock.
     #[test]
     fn expiries_are_judged_at_the_authoring_instant(assertion_secs in 60i64..600, lag in 0i64..1200) {
-        let now = chrono::Utc::now().timestamp();
+        let now = fixed_clock::NOW;
         let (pres, idp, key) = presentation(now, assertion_secs);
         let proven = vec![(IDP.to_string(), idp.public_key(), now - 86_400, now + 86_400)];
         let inclusion = now + lag;
@@ -293,13 +297,12 @@ proptest! {
 /// a write under it.
 #[test]
 fn w3_2_scope_path_glob_is_polynomial() {
+    // No wall-clock threshold (flaky on shared debug runners): backtracking
+    // needs ~C(50,10) ≈ 1e10 steps and cannot beat the 5s `bounded` deadline.
     let scope = format!("path:/{}/zz/", vec!["**"; 10].join("/"));
-    let path = format!("/{}/", vec!["a"; 24].join("/"));
-    let t0 = Instant::now();
+    let path = format!("/{}/", vec!["a"; 40].join("/"));
     let ok = audit_2026_11_ws3_support::bounded(5, move || scopes_authorize(&[scope], "post", &path, None));
-    let dt = t0.elapsed();
-    assert_eq!(ok, Some(false), "10×`**` scope did not finish in {dt:?}");
-    assert!(dt < Duration::from_millis(200), "10×`**` scope against 24 segments took {dt:?}");
+    assert_eq!(ok, Some(false), "10×`**` scope against 40 segments did not finish within 5s");
 }
 
 /// I24 / D22 (Medium): `Hlc::within_bound` uses unchecked `t_b − W` and

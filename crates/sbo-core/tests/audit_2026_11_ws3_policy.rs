@@ -13,7 +13,6 @@ use sbo_core::policy::{
     action_covered_by, check_descendant_constraint, evaluate, grant_covered_by_template, ActionType,
     DescendantConstraint, Grant, IdPattern, PathPattern, Policy, PolicyResult, PolicyVars, Requirements, Restriction,
 };
-use std::time::{Duration, Instant};
 
 fn cfg() -> ProptestConfig {
     ProptestConfig { cases: 256, ..ProptestConfig::default() }
@@ -237,26 +236,25 @@ proptest! {
 /// (`audit_2026_11_ws3_time_scopes.rs`, W3-2) and in `IdPattern::glob_match`.
 #[test]
 fn w3_1_path_pattern_matching_is_polynomial() {
+    // No wall-clock threshold (flaky on shared debug runners): the inputs are
+    // sized so a backtracking matcher needs ~C(50,10) ≈ 1e10 steps and cannot
+    // beat the 5s `bounded` deadline, while the O(k·n) DP is microseconds.
     let pattern = PathPattern::new(format!("/{}/zz/", vec!["**"; 10].join("/")));
-    let path = Path::parse(&format!("/{}/", vec!["a"; 24].join("/"))).unwrap();
-    let t0 = Instant::now();
+    let path = Path::parse(&format!("/{}/", vec!["a"; 40].join("/"))).unwrap();
     let m = bounded(5, move || pattern.matches(&path, &PolicyVars::default()));
-    let dt = t0.elapsed();
-    assert_eq!(m, Some(false), "10×`**` against 24 segments did not finish in {dt:?}");
-    assert!(dt < Duration::from_millis(200), "10×`**` against 24 segments took {dt:?}");
+    assert_eq!(m, Some(false), "10×`**` against 40 segments did not finish within 5s");
 }
 
 /// W3-1 (High), id half: `glob_match` tries every split for every `*`, so
 /// `*a*a*a*a*a*a*a*b` against a long run of `a` is exponential.
 #[test]
 fn w3_1_id_pattern_matching_is_polynomial() {
+    // Backtracking needs ~C(40,14) ≈ 2e10 splits; the 5s `bounded` deadline
+    // is the (CI-safe) assertion, not a wall-clock threshold.
     let pattern = IdPattern::new(format!("{}b", "*a".repeat(14)));
     let id = "a".repeat(40);
-    let t0 = Instant::now();
     let m = bounded(5, move || pattern.matches(&id, &PolicyVars::default()));
-    let dt = t0.elapsed();
-    assert_eq!(m, Some(false), "14×`*` against 40 chars did not finish in {dt:?}");
-    assert!(dt < Duration::from_millis(200), "14×`*` against 40 chars took {dt:?}");
+    assert_eq!(m, Some(false), "14×`*` against 40 chars did not finish within 5s");
 }
 
 /// W3-3 (Medium): `Requirements` (and `Policy`, `Grant`, `Restriction`) are

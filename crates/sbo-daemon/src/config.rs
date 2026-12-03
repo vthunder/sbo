@@ -462,23 +462,31 @@ impl Config {
     /// committed config file (the repo is public). `SBO_TURBO_DA_API_KEY` sets
     /// the TurboDA submit key (provided via `dokku config:set` in prod).
     fn apply_env_overrides(&mut self) {
-        if let Ok(v) = std::env::var("SBO_DEFAULT_REPO") {
+        self.apply_overrides_from(std::env::vars());
+    }
+
+    /// `apply_env_overrides` over an explicit variable set, so tests can pass
+    /// their own map instead of mutating the (shared, parallel) process env.
+    fn apply_overrides_from(&mut self, vars: impl IntoIterator<Item = (String, String)>) {
+        let vars: std::collections::BTreeMap<String, String> = vars.into_iter().collect();
+        let var = |k: &str| vars.get(k).cloned().ok_or(());
+        if let Ok(v) = var("SBO_DEFAULT_REPO") {
             let v = v.trim().to_string();
             self.daemon.default_repo = if v.is_empty() { None } else { Some(v) };
         }
-        if let Ok(key) = std::env::var("SBO_TURBO_DA_API_KEY") {
+        if let Ok(key) = var("SBO_TURBO_DA_API_KEY") {
             if !key.is_empty() {
                 self.turbo_da.api_key = Some(key);
             }
         }
         // Per-app credentials: SBO_TURBO_DA_API_KEY_<app_id>=<key> (one per
         // followed database whose writes this node submits).
-        for (k, v) in std::env::vars() {
+        for (k, v) in &vars {
             let Some(id) = k.strip_prefix("SBO_TURBO_DA_API_KEY_") else { continue };
             let (Ok(app_id), false) = (id.parse::<u32>(), v.is_empty()) else { continue };
             match self.turbo_da.repos.iter_mut().find(|r| r.app_id == app_id) {
-                Some(r) => r.api_key = v,
-                None => self.turbo_da.repos.push(TurboDaRepoConfig { app_id, api_key: v }),
+                Some(r) => r.api_key = v.clone(),
+                None => self.turbo_da.repos.push(TurboDaRepoConfig { app_id, api_key: v.clone() }),
             }
         }
         // Checkpoint/snapshot cadence — overridable at runtime so it can be tuned
@@ -487,12 +495,12 @@ impl Config {
         // HTTP exposure (Q15). SBO_HTTP_BIND predates [http] and keeps working;
         // the allowlist and bearer tokens are env-settable so the public
         // deploy config stays secret-free.
-        if let Ok(v) = std::env::var("SBO_HTTP_BIND") {
+        if let Ok(v) = var("SBO_HTTP_BIND") {
             if !v.trim().is_empty() {
                 self.http.bind = v.trim().to_string();
             }
         }
-        if let Ok(v) = std::env::var("SBO_HTTP_MODE") {
+        if let Ok(v) = var("SBO_HTTP_MODE") {
             self.http.mode = match v.trim().to_ascii_lowercase().as_str() {
                 "loopback" => Some(crate::http::HttpMode::Loopback),
                 "public" => Some(crate::http::HttpMode::Public),
@@ -502,21 +510,21 @@ impl Config {
         let split = |v: String| -> Vec<String> {
             v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
         };
-        if let Ok(v) = std::env::var("SBO_HTTP_ALLOWED_ORIGINS") {
+        if let Ok(v) = var("SBO_HTTP_ALLOWED_ORIGINS") {
             self.http.allowed_origins = split(v);
         }
-        if let Ok(v) = std::env::var("SBO_HTTP_BEARER_TOKENS") {
+        if let Ok(v) = var("SBO_HTTP_BEARER_TOKENS") {
             self.http.bearer_tokens = split(v);
         }
-        if let Ok(v) = std::env::var("SBO_CHECKPOINT_ENABLED") {
+        if let Ok(v) = var("SBO_CHECKPOINT_ENABLED") {
             self.checkpoint.enabled = matches!(v.trim(), "1" | "true" | "yes" | "on");
         }
-        if let Ok(v) = std::env::var("SBO_CHECKPOINT_EVERY_WRITES") {
+        if let Ok(v) = var("SBO_CHECKPOINT_EVERY_WRITES") {
             if let Ok(n) = v.trim().parse::<u64>() {
                 self.checkpoint.every_writes = n;
             }
         }
-        if let Ok(v) = std::env::var("SBO_CHECKPOINT_EVERY_BLOCKS") {
+        if let Ok(v) = var("SBO_CHECKPOINT_EVERY_BLOCKS") {
             if let Ok(n) = v.trim().parse::<u64>() {
                 self.checkpoint.every_blocks = n;
             }
@@ -767,13 +775,12 @@ mod turbo_credentials_tests {
 
     #[test]
     fn env_override_adds_or_replaces_a_repo_key() {
-        std::env::set_var("SBO_TURBO_DA_API_KEY_530", "env-530");
-        std::env::set_var("SBO_TURBO_DA_API_KEY_777", "env-777");
         let mut c = Config::default();
         c.turbo_da = cfg(Some(506));
-        c.apply_env_overrides();
-        std::env::remove_var("SBO_TURBO_DA_API_KEY_530");
-        std::env::remove_var("SBO_TURBO_DA_API_KEY_777");
+        c.apply_overrides_from(
+            [("SBO_TURBO_DA_API_KEY_530", "env-530"), ("SBO_TURBO_DA_API_KEY_777", "env-777")]
+                .map(|(k, v)| (k.to_string(), v.to_string())),
+        );
         assert_eq!(c.turbo_da.api_key_for(Some(530)).unwrap(), "env-530");
         assert_eq!(c.turbo_da.api_key_for(Some(777)).unwrap(), "env-777");
     }
@@ -823,15 +830,16 @@ mod http_exposure_tests {
 
     #[test]
     fn env_overrides_set_bind_mode_origins_and_tokens() {
-        std::env::set_var("SBO_HTTP_BIND", "0.0.0.0:5000");
-        std::env::set_var("SBO_HTTP_MODE", "public");
-        std::env::set_var("SBO_HTTP_ALLOWED_ORIGINS", "https://a.example, https://b.example");
-        std::env::set_var("SBO_HTTP_BEARER_TOKENS", "t1,t2");
         let mut c = Config::default();
-        c.apply_env_overrides();
-        for k in ["SBO_HTTP_BIND", "SBO_HTTP_MODE", "SBO_HTTP_ALLOWED_ORIGINS", "SBO_HTTP_BEARER_TOKENS"] {
-            std::env::remove_var(k);
-        }
+        c.apply_overrides_from(
+            [
+                ("SBO_HTTP_BIND", "0.0.0.0:5000"),
+                ("SBO_HTTP_MODE", "public"),
+                ("SBO_HTTP_ALLOWED_ORIGINS", "https://a.example, https://b.example"),
+                ("SBO_HTTP_BEARER_TOKENS", "t1,t2"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string())),
+        );
         assert_eq!(c.http.bind, "0.0.0.0:5000");
         assert_eq!(c.http.mode, Some(HttpMode::Public));
         assert_eq!(c.http.allowed_origins, vec!["https://a.example", "https://b.example"]);
