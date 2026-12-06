@@ -619,13 +619,13 @@ pub fn set_dnssec(signing_key: &SigningKey, domain: &str, proof: &[u8]) -> Vec<u
         object_type: ObjectType::Object,
         signing_key: public_key,
         signature: crate::crypto::Signature::unsigned(),
-        content_type: Some("application/octet-stream".to_string()),
+        content_type: Some("application/json".to_string()),
         content_hash: Some(content_hash),
         payload: Some(proof.to_vec()),
         owner: Some(Id::new("sys").unwrap()),
         creator: None,
         content_encoding: None,
-        content_schema: Some("dnssec.v1".to_string()),
+        content_schema: Some("dnssec.v2".to_string()),
         policy_ref: None,
         related: None,
         hlc: None,
@@ -660,7 +660,7 @@ pub fn dnssec_self_auth_policy_entries() -> (serde_json::Value, serde_json::Valu
     let restriction = serde_json::json!({
         "on": "/sys/dnssec/**",
         "require": {
-            "schema": "dnssec.v1",
+            "schema": "dnssec.v2",
             "content_type": "application/octet-stream",
             "dnssec_proof": true
         }

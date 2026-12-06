@@ -213,10 +213,10 @@ fn validate_mode_b(
     at: Option<i64>,
     anchors: &TrustAnchors,
 ) -> Result<GenesisInfo, GenesisError> {
-    // 1. /sys/dnssec/<domain>: a dnssec.v1 evidence object. Its proof is judged
+    // 1. /sys/dnssec/<domain>: a dnssec.v2 evidence object. Its proof is judged
     //    together with the domain key it must prove (step 2).
     let dnssec_what = format!("/sys/dnssec/{domain}");
-    let dnssec = expect_object(messages, 0, "/sys/dnssec/", domain, "dnssec.v1")?;
+    let dnssec = expect_object(messages, 0, "/sys/dnssec/", domain, "dnssec.v2")?;
     let evidence = dnssec.payload.as_deref().ok_or_else(|| invalid(0, &dnssec_what, "no payload"))?;
 
     // 2. /sys/domains/<domain>: self-signed domain.v1, header key == payload key,

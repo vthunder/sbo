@@ -471,10 +471,9 @@ fn identity_matches<'p>(
             }
         }
         Identity::Key { key } => {
-            // Compare public keys, stripping algorithm prefix if present
-            let key_clean = key.strip_prefix("ed25519:").unwrap_or(key);
-            let actor_clean = actor_key.strip_prefix("ed25519:").unwrap_or(actor_key);
-            key_clean == actor_clean
+            // A key names its algorithm: the full `<identifier>:<hex>` strings
+            // are compared, so a bare hex string matches nothing.
+            key == actor_key
         }
         Identity::Role { role } => {
             let Some(members) = roles.get(role) else { return false };
@@ -832,7 +831,7 @@ mod tests {
             owner: None,
             creator: None,
             content_encoding: None,
-            content_schema: Some("dnssec.v1".to_string()),
+            content_schema: Some("dnssec.v2".to_string()),
             policy_ref: None,
             related: None,
             hlc: None,
@@ -853,7 +852,7 @@ mod tests {
             "restrictions": [{
                 "on": "/sys/dnssec/**",
                 "require": {
-                    "schema": "dnssec.v1",
+                    "schema": "dnssec.v2",
                     "content_type": "application/octet-stream",
                     "dnssec_proof": true
                 }

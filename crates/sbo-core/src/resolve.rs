@@ -35,9 +35,11 @@ pub enum NameRecord {
 pub const DEFAULT_HOP_LIMIT: u32 = 16;
 
 /// Whether a reference is a bare public key (an algorithm-prefixed key string,
-/// e.g. `ed25519:<hex>` or `bls12-381:<hex>`) rather than an email or a name.
+/// e.g. `mldsa44:<hex>`) rather than an email or a name.
 fn is_key_reference(reference: &str) -> bool {
-    reference.starts_with("ed25519:") || reference.starts_with("bls12-381:")
+    reference
+        .split_once(':')
+        .is_some_and(|(alg, _)| crate::crypto::Algorithm::from_name(alg).is_some())
 }
 
 /// Resolve an identity reference to its controlling party.
@@ -50,7 +52,7 @@ fn is_key_reference(reference: &str) -> bool {
 /// - A reference containing `'@'` is a bare email and resolves to
 ///   [`Controller::Email`] (per spec, `@` always denotes a
 ///   browserid-attributable identity).
-/// - A bare key (`ed25519:<hex>`, `bls12-381:<hex>`) is not an identity
+/// - A bare key (`mldsa44:<hex>`, `rsa3072-pss-sha256:<hex>`) is not an identity
 ///   reference and resolves to [`Controller::Unresolved`] (Q6: no bare-key
 ///   owners; the genesis `sys` record is validated structurally instead).
 /// - A reference containing `':'` or `'/'` (and not matching the above) is a
@@ -414,7 +416,7 @@ mod tests {
         // nothing, so a message naming one as its owner is unauthorized.
         let lookup = lookup_from(HashMap::new());
         assert_eq!(
-            resolve_controller("ed25519:deadbeef", &lookup, DEFAULT_HOP_LIMIT, None),
+            resolve_controller("mldsa44:deadbeef", &lookup, DEFAULT_HOP_LIMIT, None),
             Controller::Unresolved
         );
         assert_eq!(

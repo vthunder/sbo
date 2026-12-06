@@ -135,6 +135,8 @@ impl L2Context {
 const TRUST_PATH: &str = "/sys/trust/";
 const TRUST_BROKERS_ID: &str = "brokers";
 const TRUST_DNS_ROOT_ID: &str = "dns-root";
+const TRUST_ATTESTER_ID: &str = "attester";
+const TRUST_BAR_ID: &str = "dnssec-bar";
 
 /// Load the pinned trust anchors from `/sys/trust/brokers` and
 /// `/sys/trust/dns-root` as of the current state (Authorization Spec §On-Chain
@@ -150,7 +152,12 @@ const TRUST_DNS_ROOT_ID: &str = "dns-root";
 /// [`TrustAnchors::root_keys`]); an unparseable one pins an EMPTY history so
 /// nothing validates (fail closed, rather than silently reverting to the
 /// library's set).
-fn load_trust_anchors(state: &dyn StateView) -> TrustAnchors {
+///
+/// Attester keys (`/sys/trust/attester`, `attester.v1`) and the bar
+/// (`/sys/trust/dnssec-bar`, `dnssec-bar.v1`): absent or unparseable pins no
+/// attester and no bar, so no attester evidence validates and no real chain
+/// qualifies.
+pub fn load_trust_anchors(state: &dyn StateView) -> TrustAnchors {
     let read = |id: &str| -> Option<Vec<u8>> {
         let path = SboPath::parse(TRUST_PATH).ok()?;
         let id = Id::new(id).ok()?;
@@ -169,7 +176,35 @@ fn load_trust_anchors(state: &dyn StateView) -> TrustAnchors {
             }
         }
     }
+    if let Some(payload) = read(TRUST_ATTESTER_ID) {
+        match TrustAnchors::parse_attester(&payload) {
+            Ok(keys) => anchors = anchors.with_attester(keys),
+            Err(e) => tracing::error!("/sys/trust/attester is unparseable ({e}); no attester is pinned"),
+        }
+    }
+    if let Some(payload) = read(TRUST_BAR_ID) {
+        match TrustAnchors::parse_bar(&payload) {
+            Ok(history) => anchors = anchors.with_bar(history),
+            Err(e) => tracing::error!("/sys/trust/dnssec-bar is unparseable ({e}); no real chain qualifies"),
+        }
+    }
     anchors
+}
+
+/// The latch (Authorization Spec, DNSSEC Evidence, condition 3): attester
+/// evidence for `domain` is unusable at `at` while `/sys/dnssec/<domain>`
+/// holds a live real-root proof. `evidence` is returned unless latched.
+fn unless_latched(evidence: Vec<u8>, state: &dyn StateView, domain: &str, at: i64) -> Option<Vec<u8>> {
+    use sbo_core::attribution::{check_not_latched, Evidence};
+    let anchor = Evidence::parse(&evidence).ok()?.anchor;
+    let occupant = fetch_evidence_object(state, &format!("/sys/dnssec/{domain}"));
+    match check_not_latched(anchor, occupant.as_deref(), domain, at) {
+        Ok(()) => Some(evidence),
+        Err(e) => {
+            tracing::debug!("evidence for {domain} refused: {e}");
+            None
+        }
+    }
 }
 
 /// Build a `/sys/names/<name>` resolver closure over the state DB, mapping each
@@ -257,7 +292,7 @@ fn device_effective_email(msg: &Message, state: &dyn StateView, l2: &L2Context) 
     let attr = message_attribution(
         &msg.signing_key.to_string(),
         Some(presentation),
-        |iss| resolve_issuer_evidence(msg, state, iss),
+        |iss| resolve_issuer_evidence(msg, state, iss, inclusion_time),
         &aud,
         inclusion_time,
         authored_at,
@@ -289,14 +324,14 @@ fn l2_authorize(msg: &Message, state: &dyn StateView, l2: &L2Context, owner_ref:
 /// Resolve a message's `Auth-Evidence` to an `inline:<base64url>` value the pure
 /// verifier accepts. Three carriage forms (Authorization Spec §DNSSEC Evidence):
 /// - `inline:…` passes through unchanged;
-/// - `ref:<sbo-path>` is fetched from the referenced on-chain `dnssec.v1`
+/// - `ref:<sbo-path>` is fetched from the referenced on-chain `dnssec.v2`
 ///   object (its payload IS the RFC 9102 chain);
 /// - absent evidence, but an `Auth-Cert` is present → the conventional
 ///   `/sys/dnssec/<issuer>` object is consulted (line 140, a MAY).
 ///
 /// Returns `None` when nothing resolves; the signer is then simply unattributed
 /// (carried-but-filtered for an email-rooted owner). Because a referenced
-/// `dnssec.v1` object is self-authenticating (re-validated against the pinned
+/// `dnssec.v2` object is self-authenticating (re-validated against the pinned
 /// root KSK by the verifier), resolving it is not a trusted read.
 pub fn resolve_evidence(msg: &Message, state: &dyn StateView) -> Option<String> {
     match msg.auth_evidence.as_deref() {
@@ -323,14 +358,19 @@ pub fn resolve_evidence(msg: &Message, state: &dyn StateView) -> Option<String> 
 /// grantor's issuer in a cross-issuer delegated grant — resolves from the
 /// self-authenticating on-chain `/sys/dnssec/<issuer>` object. Absent proof →
 /// `None`, and the signer is then simply unattributed (fail-closed).
-pub fn resolve_issuer_evidence(msg: &Message, state: &dyn StateView, issuer: &str) -> Option<Vec<u8>> {
+pub fn resolve_issuer_evidence(msg: &Message, state: &dyn StateView, issuer: &str, at: i64) -> Option<Vec<u8>> {
     let access_iss = presentation_issuer(msg.auth_cert.as_deref()?);
     if access_iss.as_deref() == Some(issuer) {
+        // Evidence the write brings itself is subject to the latch: an
+        // attester proof is refused while the issuer's slot holds a live
+        // real proof. (The slot's own occupant needs no such check.)
         match msg.auth_evidence.as_deref() {
-            Some(inline) if inline.starts_with("inline:") => return parse_auth_evidence(inline).ok(),
+            Some(inline) if inline.starts_with("inline:") => {
+                return unless_latched(parse_auth_evidence(inline).ok()?, state, issuer, at);
+            }
             Some(reference) if reference.starts_with("ref:") => {
                 let target = reference.trim_start_matches("ref:");
-                return fetch_evidence_object(state, target);
+                return unless_latched(fetch_evidence_object(state, target)?, state, issuer, at);
             }
             Some(_) => return None, // unrecognized form
             None => {}
@@ -842,6 +882,9 @@ fn check_domain_self_cert(msg: &Message, state: &dyn StateView, l2: &L2Context) 
     let Some(t) = l2.inclusion_time else {
         return Err(format!("Domain {domain}: self-certification present but block has no inclusion time"));
     };
+    let raw = unless_latched(raw, state, domain, t).ok_or_else(|| {
+        format!("Domain {domain}: attester evidence refused while a real DNSSEC proof for the domain is live")
+    })?;
     sbo_core::attribution::verify_domain_self_cert_with_anchors(
         &msg.signing_key.to_string(),
         &raw,
@@ -853,16 +896,17 @@ fn check_domain_self_cert(msg: &Message, state: &dyn StateView, l2: &L2Context) 
 }
 
 /// Content-Schema of a self-authorizing DNSSEC evidence object.
-const DNSSEC_SCHEMA: &str = "dnssec.v1";
+const DNSSEC_SCHEMA: &str = "dnssec.v2";
 
-/// Monotonic `/sys/dnssec/<domain>` refresh (Q16 (a), audit 2026-11 D33): a
-/// `dnssec.v1` write that replaces an existing evidence object must not lower
-/// the incumbent's RRSIG expiration nor carry an older DNSKEY set. Both proofs
+/// Freshness of a `/sys/dnssec/<domain>` refresh (Attribution Spec, Monotonic
+/// freshness): a `dnssec.v2` write that replaces an existing evidence object
+/// is held to the occupant/new-payload table in
+/// [`sbo_core::attribution::check_dnssec_refresh_monotonic`]. Both proofs
 /// are validated against the pinned anchors as of this block; an incumbent that
 /// no longer validates (e.g. a root rollover) does not block the refresh.
 fn check_dnssec_refresh_monotonic(msg: &Message, state: &dyn StateView, l2: &L2Context) -> Result<(), String> {
     let Some(new_proof) = msg.payload.as_deref() else {
-        return Ok(()); // the schema/policy gates reject a payload-less dnssec.v1
+        return Ok(()); // the schema/policy gates reject a payload-less dnssec.v2
     };
     let incumbent = match state.get_object(&msg.path, &msg.id) {
         Ok(Some(o)) => o.payload,
@@ -876,7 +920,9 @@ fn check_dnssec_refresh_monotonic(msg: &Message, state: &dyn StateView, l2: &L2C
     let Ok(old_f) = sbo_core::attribution::dnssec_proof_freshness(&incumbent, domain, &l2.anchors, t) else {
         return Ok(());
     };
-    sbo_core::attribution::check_dnssec_refresh_monotonic(&new_f, &old_f)
+    // No inclusion time: nothing can be shown to have expired, so an attester
+    // proof never displaces a real one (fail closed).
+    sbo_core::attribution::check_dnssec_refresh_monotonic(&new_f, &old_f, t.unwrap_or(i64::MIN))
         .map_err(|e| format!("dnssec refresh for {domain} rejected: {e}"))
 }
 
@@ -1342,7 +1388,7 @@ mod dnssec_repro_tests {
             "grants": [{"to": "*", "can": ["create", "update"], "on": "/sys/dnssec/**"}],
             "restrictions": [{
                 "on": "/sys/dnssec/**",
-                "require": {"schema": "dnssec.v1", "content_type": "application/octet-stream", "dnssec_proof": true}
+                "require": {"schema": "dnssec.v2", "content_type": "application/json", "dnssec_proof": true}
             }]
         })).unwrap();
         db.put_policy(&SboPath::parse("/sys/policies/").unwrap(), &policy).unwrap();
@@ -1392,7 +1438,7 @@ mod dnssec_repro_tests {
             owner: None,
             creator: None,
             content_encoding: None,
-            content_schema: Some("dnssec.v1".to_string()),
+            content_schema: Some("dnssec.v2".to_string()),
             policy_ref: None, related: None,
             hlc: Some("1700000000000.0".to_string()), // physical ms ~= inclusion time
             prev: None,

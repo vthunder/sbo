@@ -50,7 +50,7 @@ pub const HEADER_ORDER: &[&str] = &[
 /// the parser is checked against these before any slice is taken.
 pub const MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_SUBMISSION_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_HEADER_BLOCK_BYTES: usize = 64 * 1024;
+pub const MAX_HEADER_BLOCK_BYTES: usize = 128 * 1024;
 
 /// Headers whose meaning this implementation understands. A `Critical` header
 /// naming anything outside this set rejects the message (decision Q32 (c)).

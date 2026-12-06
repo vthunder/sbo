@@ -6,7 +6,6 @@ license.workspace = true
 description = "SBO core library - wire format, crypto, policy, state"
 
 [dependencies]
-ed25519-dalek.workspace = true
 sha2.workspace = true
 rand.workspace = true
 hex.workspace = true
@@ -44,7 +43,6 @@ proptest = "1"
 # build chain.
 default = ["storage"]
 storage = ["dep:rocksdb"]
-bls = ["sbo-crypto/bls"]
 # Offline DNSSEC fixtures (`crate::dnssec_fixture`): synthetic RFC 9102 chains
 # signed with a test P-256 zone key. Test-only; never enable in a release build.
 dnssec-fixtures = []

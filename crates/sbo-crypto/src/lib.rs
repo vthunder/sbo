@@ -1,7 +1,7 @@
 //! SBO Cryptographic Operations
 //!
-//! Provides signature verification and hashing for SBO.
-//! Supports both Ed25519 and BLS12-381 signatures.
+//! Hashing, the state trie and KZG row verification for SBO. Message
+//! signatures (ML-DSA-44, RSA-PSS) live in `sbo-core::crypto`.
 //!
 //! This crate is `no_std` compatible for zkVM use.
 
@@ -12,12 +12,6 @@ extern crate alloc;
 
 pub mod error;
 pub mod hash;
-
-#[cfg(feature = "ed25519")]
-pub mod ed25519;
-
-#[cfg(feature = "bls")]
-pub mod bls;
 
 // kzg, poly, srs_data, and srs modules require std because blst needs std
 #[cfg(all(feature = "kzg", feature = "std"))]

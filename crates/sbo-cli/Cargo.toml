@@ -36,7 +36,6 @@ base64.workspace = true
 flate2.workspace = true
 parity-scale-codec = "3"
 avail-rust.workspace = true
-ed25519-dalek.workspace = true
 rand.workspace = true
 dirs = "5"
 open = "5"

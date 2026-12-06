@@ -58,7 +58,7 @@ impl AuthzOutcome {
 ///
 /// Supported forms:
 /// - `inline:<base64url>` — the proof bytes, base64url (no padding), inline.
-/// - `ref:<sbo-ref>` — a reference to a self-authenticating `dnssec.v1`
+/// - `ref:<sbo-ref>` — a reference to a self-authenticating `dnssec.v2`
 ///   object. Resolving it requires state access this pure function does not
 ///   have, so it returns `Err` here; the caller may resolve the ref and call
 ///   [`message_attribution`] directly with the fetched bytes.

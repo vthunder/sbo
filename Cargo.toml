@@ -51,11 +51,11 @@ avail-rust = { package = "avail-rust-client", git = "https://github.com/availpro
 # v2 BRANCH, NOT MERGEABLE AS IS: browserid-ng's v2 branch is not pushed yet,
 # so this is a sibling-checkout path. Pin a git rev before merging.
 browserid-core = { path = "../browserid-ng/browserid-core" }
+browserid-dnssec = { path = "../browserid-ng/browserid-dnssec" }
 # The DNSSEC prover with algorithm 18 (ML-DSA-44), trust-anchor injection and
 # proven denials: the public fork that replaced vendor/dnssec-prover.
 dnssec-prover = { git = "https://github.com/vthunder/dnssec-prover", rev = "ebe086ba2727c5e193ec3f09b3d77deecacbf632" }
 # Crypto
-ed25519-dalek = { version = "2", features = ["rand_core"] }
 sha2 = "0.10"
 rand = "0.8"
 hex = "0.4"

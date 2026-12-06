@@ -5,7 +5,7 @@
 //! # Modules
 //!
 //! - [`wire`] - Wire format parsing and serialization
-//! - [`crypto`] - Cryptographic operations (ed25519, hashing)
+//! - [`crypto`] - Cryptographic operations (ML-DSA-44 and RSA-PSS signatures, hashing)
 //! - [`message`] - Message types and validation
 //! - [`policy`] - Policy evaluation
 //! - [`state`] - State management with RocksDB
@@ -55,9 +55,6 @@ pub use sbo_types::identity;
 
 // Re-export crypto from sbo-crypto
 pub use sbo_crypto::{sha256, ContentHash, HashAlgo, CryptoError};
-pub use sbo_crypto::ed25519 as ed25519_new;
-#[cfg(feature = "bls")]
-pub use sbo_crypto::bls;
 
 // Re-export trie types for witness-based state verification
 pub use sbo_crypto::trie::{

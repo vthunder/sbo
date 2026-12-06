@@ -24,11 +24,13 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
-use sbo_core::browserid_core::{PublicKey, StatusListToken, StatusRef};
+use sbo_core::attribution::TrustAnchors;
+use sbo_core::browserid_core::{IssuerKeys, StatusListToken, StatusRef};
 
-/// A DNSSEC-proven authority key with its RRSig validity window (UNIX
-/// seconds), as [`sbo_core::attribution::extract_provider_key`] returns it.
-pub type AuthorityKey = (PublicKey, i64, i64);
+/// An authority's proven issuer keys with the proof's RRSig validity window
+/// (UNIX seconds), as
+/// [`sbo_core::attribution::extract_provider_key_with_anchors`] returns them.
+pub type AuthorityKey = (IssuerKeys, i64, i64);
 
 /// How long a fetched list or support-document key is served from cache.
 const CACHE_TTL: Duration = Duration::from_secs(300);
@@ -91,37 +93,7 @@ pub async fn validate_status_host(uri: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether an IP is safe to fetch from: not loopback, private, link-local,
-/// unique-local, unspecified, multicast, broadcast, documentation or CGNAT.
-/// `std`'s `is_global` is unstable, so the non-global ranges are enumerated.
-pub fn is_global_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => {
-            !(v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_multicast()
-                // 100.64.0.0/10 carrier-grade NAT
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 0x40))
-        }
-        std::net::IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_global_ip(std::net::IpAddr::V4(v4));
-            }
-            let seg0 = v6.segments()[0];
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                // fc00::/7 unique-local
-                || (seg0 & 0xfe00) == 0xfc00
-                // fe80::/10 link-local
-                || (seg0 & 0xffc0) == 0xfe80)
-        }
-    }
-}
+pub use sbo_capture::is_global_ip;
 
 /// Read a response body, refusing one that exceeds `cap` bytes (chunked
 /// bodies included — the cap is enforced on the stream, not Content-Length).
@@ -189,6 +161,7 @@ impl StatusChecker {
         &self,
         authority: &str,
         on_chain: Option<AuthorityKey>,
+        anchors: &TrustAnchors,
     ) -> Option<AuthorityKey> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -209,7 +182,8 @@ impl StatusChecker {
         }
         let resolver: std::net::SocketAddr = sbo_capture::DEFAULT_RESOLVER.parse().ok()?;
         let proof = sbo_capture::capture_evidence(resolver, authority).await.ok()?;
-        let key = sbo_core::attribution::extract_provider_key(&proof, authority).ok()?;
+        let key =
+            sbo_core::attribution::extract_provider_key_with_anchors(&proof, authority, anchors, Some(now)).ok()?;
         if now < key.1 || now > key.2 {
             return None;
         }
@@ -354,7 +328,7 @@ impl StatusChecker {
             ));
         }
         token
-            .verify(key, uri)
+            .verify_issuer(key, uri)
             .map_err(|e| format!("verify list at {uri}: {e}"))?;
         // Freshness, with a consumer-imposed ttl ceiling (audit M3): a served
         // token older than its advertised (capped) lifetime fails closed.

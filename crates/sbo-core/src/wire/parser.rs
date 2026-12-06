@@ -212,7 +212,7 @@ fn parse_at(bytes: &[u8], start: usize) -> Result<(Message, usize), ParseError> 
     // Required headers
     let version = headers.get("SBO-Version")
         .ok_or_else(|| ParseError::MissingHeader("SBO-Version".to_string()))?;
-    if *version != "0.5" {
+    if *version != "0.6" {
         return Err(ParseError::UnsupportedVersion(version.to_string()));
     }
 
@@ -308,6 +308,15 @@ fn parse_at(bytes: &[u8], start: usize) -> Result<(Message, usize), ParseError> 
     require_lowercase_hex("Signature", sig_str)?;
     let signature = Signature::parse(sig_str)
         .map_err(|e| ParseError::InvalidHeader(format!("Signature: {:?}", e)))?;
+    // Rule 10: a signature has exactly the length its key's algorithm fixes.
+    if signature.0.len() != signing_key.algorithm.signature_len() {
+        return Err(ParseError::InvalidHeader(format!(
+            "Signature: {} bytes, expected {} for {}",
+            signature.0.len(),
+            signing_key.algorithm.signature_len(),
+            signing_key.algorithm.name()
+        )));
+    }
 
     // Optional headers
     let owner = headers.get("Owner").map(|s| Id::new(*s)).transpose()?;

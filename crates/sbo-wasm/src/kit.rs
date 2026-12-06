@@ -50,7 +50,7 @@ pub struct EnvelopeSpec {
     pub path: String,
     /// Object id, e.g. `p1`.
     pub id: String,
-    /// The signer's public key as `ed25519:<hex>` — the browserid agent's
+    /// The signer's public key as `<identifier>:<hex>` — the browserid agent's
     /// cert-bound key (the `Public-Key` header).
     pub public_key: String,
     /// Content type; defaults to `application/json`.
@@ -149,7 +149,7 @@ pub fn signing_bytes(spec: &EnvelopeSpec) -> Result<Vec<u8>, KitError> {
     Ok(build_message(spec)?.canonical_signing_content())
 }
 
-/// Fold a detached signature (`hex`, 64 bytes) into the envelope and return the
+/// Fold a detached signature (hex; the length the key's algorithm fixes) into the envelope and return the
 /// canonical wire bytes ready for `POST /v1/submit`.
 pub fn assemble_wire(spec: &EnvelopeSpec, signature_hex: &str) -> Result<Vec<u8>, KitError> {
     let mut msg = build_message(spec)?;

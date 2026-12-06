@@ -7,9 +7,10 @@
 //! - **`Auth-Cert`** — a browserid certificate binding the SBO `Public-Key`
 //!   (ephemeral) ↔ the user's email, obtained from a broker's `/wsapi/cert_key`
 //!   endpoint after authenticating.
-//! - **`Auth-Evidence`** — an RFC 9102 DNSSEC proof of the broker's
-//!   `_browserid.<issuer>` TXT record, gathered live via `dnssec-prover`'s
-//!   query feature and serialized as `inline:<base64url>`.
+//! - **`Auth-Evidence`** — `dnssec.v2` evidence for the issuer's
+//!   `_browserid.<issuer>` TXT record: a real DNSSEC chain when it meets the
+//!   bar, else the attester's proof, with the issuer's keys, serialized as
+//!   `inline:<base64url>`.
 //!
 //! The capture path is inherently online (HTTP to the broker, DNS to a
 //! resolver). Offline unit tests cover the request/response shapes and the
@@ -17,16 +18,20 @@
 //! live tests against the real broker (`id.sandmill.org`) — mirroring the
 //! verifier's split in `sbo-core::attribution`.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use browserid_core::discovery::SupportDocument;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use dnssec_prover::query::build_txt_proof_async;
+use browserid_dnssec::proof::{Anchor, TrustConfig};
+use browserid_dnssec::resolver::{ProofSource, Resolver, TcpProofSource};
 use dnssec_prover::rr::Name;
+use sbo_core::attribution::{Evidence, EvidenceAnchor};
 
-/// The default DNS resolver to gather DNSSEC evidence from (Cloudflare, TCP).
+/// The default recursive resolver real DNSSEC chains are fetched from (Cloudflare, TCP).
 pub const DEFAULT_RESOLVER: &str = "1.1.1.1:53";
 
 /// Failure modes of the capture flow.
@@ -134,14 +139,158 @@ pub fn provider_record_name(domain: &str) -> Result<Name, CaptureError> {
     Name::try_from(fqdn.as_str()).map_err(|_| CaptureError::BadName(fqdn))
 }
 
-/// Capture an RFC 9102 DNSSEC proof of `_browserid.<domain>` from `resolver`,
-/// returning the raw proof bytes (consumed by `sbo-core`'s verifier).
+/// Environment variable: the attester's DNS address, `host:port` (TCP).
+pub const ATTESTER_ADDR_ENV: &str = browserid_dnssec::ATTESTER_ADDR_ENV;
+/// Environment variable: the pinned attester keys, comma-separated typed keys.
+pub const ATTESTER_KEYS_ENV: &str = browserid_dnssec::ATTESTER_KEYS_ENV;
+/// Environment variable, tests and local rehearsals only: fetch support
+/// documents over plain HTTP and from non-global addresses.
+pub const INSECURE_LOCAL_HOSTS_ENV: &str = "SBO_INSECURE_LOCAL_ISSUER_HOSTS_FOR_TESTS";
+
+/// Largest support document read.
+const SUPPORT_DOCUMENT_MAX_BYTES: usize = 64 * 1024;
+
+fn issuer_resolver(recursive: SocketAddr) -> Result<Arc<Resolver>, CaptureError> {
+    // One resolver per recursive address for the process, so its memory of
+    // whether any real chain can meet the bar is kept between captures.
+    static RESOLVERS: OnceLock<Mutex<HashMap<SocketAddr, Arc<Resolver>>>> = OnceLock::new();
+    let mut map = RESOLVERS.get_or_init(Default::default).lock().unwrap();
+    if let Some(r) = map.get(&recursive) {
+        return Ok(r.clone());
+    }
+    let trust = match std::env::var(ATTESTER_KEYS_ENV) {
+        Ok(list) => TrustConfig::from_key_list(&list).map_err(|e| CaptureError::Evidence(e.to_string()))?,
+        Err(_) => TrustConfig::default(),
+    };
+    let attester: Option<Arc<dyn ProofSource>> = match std::env::var(ATTESTER_ADDR_ENV) {
+        Ok(addr) => Some(Arc::new(TcpProofSource::from_host(&addr).map_err(CaptureError::Evidence)?)),
+        Err(_) => None,
+    };
+    let real: Arc<dyn ProofSource> = Arc::new(TcpProofSource::new(recursive));
+    let r = Arc::new(Resolver::new(trust, attester, Some(real)));
+    map.insert(recursive, r.clone());
+    Ok(r)
+}
+
+/// Capture `dnssec.v2` evidence for `domain` (Authorization Spec, DNSSEC
+/// Evidence): the payload a write carries inline or posts to
+/// `/sys/dnssec/<domain>`.
+///
+/// 1. The real chain for `_browserid.<domain>` is fetched from `resolver`. If
+///    it validates and meets the bar, it is the evidence (`dns-root`).
+/// 2. Otherwise the attester ([`ATTESTER_ADDR_ENV`], [`ATTESTER_KEYS_ENV`]) is
+///    asked, and its proof is the evidence (`attester`).
+/// 3. The issuer's keys come from its support document, at the record's
+///    `host=` or the domain itself. Those whose hash is in the proven record
+///    are carried; the hash is what authenticates them.
 pub async fn capture_evidence(resolver: SocketAddr, domain: &str) -> Result<Vec<u8>, CaptureError> {
-    let name = provider_record_name(domain)?;
-    let (proof, _ttl) = build_txt_proof_async(resolver, &name)
+    provider_record_name(domain)?;
+    let resolved = issuer_resolver(resolver)?
+        .resolve(domain)
         .await
         .map_err(|e| CaptureError::Evidence(e.to_string()))?;
-    Ok(proof)
+    let record = resolved
+        .proven
+        .record
+        .ok_or_else(|| CaptureError::Evidence(format!("{domain} has no _browserid record (authenticated denial)")))?;
+    let anchor = match resolved.proven.anchor {
+        Anchor::DnsRoot => EvidenceAnchor::DnsRoot,
+        Anchor::Attester => EvidenceAnchor::Attester,
+    };
+    let host = record.host.as_deref().unwrap_or(domain);
+    let served = fetch_served_keys(host, domain).await?;
+    let keys: Vec<browserid_core::PublicKey> = served.into_iter().filter(|k| record.contains(k)).take(4).collect();
+    if keys.is_empty() {
+        return Err(CaptureError::Evidence(format!(
+            "the support document at {host} serves no key whose hash is in {domain}'s record"
+        )));
+    }
+    Ok(Evidence::new(anchor, &resolved.proof, keys).encode())
+}
+
+/// The typed keys an issuer's support document serves. Untrusted: the caller
+/// keeps only those the authenticated record vouches for.
+///
+/// `host` comes from a DNS record anyone can publish, so the fetch follows
+/// the usual rules: HTTPS, no redirects, globally routable addresses only, a
+/// timeout and a capped body.
+async fn fetch_served_keys(host: &str, issuer: &str) -> Result<Vec<browserid_core::PublicKey>, CaptureError> {
+    let insecure = std::env::var(INSECURE_LOCAL_HOSTS_ENV).is_ok_and(|v| v == "1");
+    let scheme = if insecure && (host.starts_with("localhost") || host.starts_with("127.0.0.1")) { "http" } else { "https" };
+    let mut url = reqwest::Url::parse(&format!("{scheme}://{host}/.well-known/browserid"))
+        .map_err(|_| CaptureError::BadName(host.to_string()))?;
+    if url.path() != "/.well-known/browserid" || url.username() != "" || url.password().is_some() {
+        return Err(CaptureError::BadName(host.to_string()));
+    }
+    if !host.eq_ignore_ascii_case(issuer) {
+        // A host serving many issuers is told which one is wanted.
+        url.query_pairs_mut().append_pair("domain", issuer);
+    }
+    if !insecure {
+        let h = url.host_str().ok_or_else(|| CaptureError::BadName(host.to_string()))?.to_string();
+        let port = url.port_or_known_default().unwrap_or(443);
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((h.as_str(), port))
+            .await
+            .map_err(|e| CaptureError::Evidence(format!("resolve {h}: {e}")))?
+            .collect();
+        if addrs.is_empty() || addrs.iter().any(|a| !is_global_ip(a.ip())) {
+            return Err(CaptureError::Evidence(format!("{h} does not resolve to globally routable addresses only")));
+        }
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let mut resp = client.get(url).send().await?.error_for_status()?;
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if body.len() + chunk.len() > SUPPORT_DOCUMENT_MAX_BYTES {
+            return Err(CaptureError::Evidence(format!("support document at {host} is too large")));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    #[derive(Deserialize)]
+    struct Keys {
+        #[serde(default)]
+        keys: Vec<String>,
+    }
+    let doc: Keys = serde_json::from_slice(&body)
+        .map_err(|e| CaptureError::Evidence(format!("support document at {host}: {e}")))?;
+    // A key that does not parse is skipped, not fatal: it cannot be in the record.
+    Ok(doc.keys.iter().filter_map(|k| browserid_core::PublicKey::parse(k).ok()).collect())
+}
+
+/// Whether an IP is safe to fetch from: not loopback, private, link-local,
+/// unique-local, unspecified, multicast, broadcast, documentation or CGNAT.
+/// `std`'s `is_global` is unstable, so the non-global ranges are enumerated.
+pub fn is_global_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_multicast()
+                // 100.64.0.0/10 carrier-grade NAT
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 0x40))
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_global_ip(std::net::IpAddr::V4(v4));
+            }
+            let seg0 = v6.segments()[0];
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // fc00::/7 unique-local
+                || (seg0 & 0xfe00) == 0xfc00
+                // fe80::/10 link-local
+                || (seg0 & 0xffc0) == 0xfe80)
+        }
+    }
 }
 
 // ===========================================================================

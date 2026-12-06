@@ -15,7 +15,7 @@ use super::headers::header_rank;
 pub(crate) fn header_lines(msg: &Message, with_signature: bool) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = Vec::new();
 
-    headers.push(("SBO-Version".to_string(), "0.5".to_string()));
+    headers.push(("SBO-Version".to_string(), "0.6".to_string()));
     headers.push(("Action".to_string(), msg.action.name().to_string()));
     if let crate::message::Action::Transfer { new_owner, new_path, new_id } = &msg.action {
         if let Some(v) = new_id { headers.push(("New-ID".to_string(), v.as_str().to_string())); }

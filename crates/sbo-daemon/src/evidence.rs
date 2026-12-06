@@ -10,9 +10,9 @@
 //! browserid-pay's `dsp-genesis dnssec-refresh`, …). This module is that
 //! logic, once, inside `/v1/submit`.
 //!
-//! The refresh object is what those clients posted: a `dnssec.v1` object at
+//! The refresh object is what those clients posted: a `dnssec.v2` object at
 //! `/sys/dnssec/<domain>` signed by a throwaway key — self-authorizing (the
-//! proof validates against the pinned root KSK; the `/sys/dnssec/**` policy
+//! evidence validates against the pinned root or attester keys; the `/sys/dnssec/**` policy
 //! grants create/update to any signer), so no identity is involved.
 
 use sbo_core::crypto::SigningKey;
@@ -88,7 +88,7 @@ pub fn capture_issuers(msg: &Message) -> Result<Vec<String>, String> {
     let cc = pres.config_cert.claims();
     let wc = pres.warrant.claims();
 
-    if ac.access_key.as_bytes() != &msg.signing_key.bytes {
+    if ac.access_key.to_chain() != msg.signing_key.to_string() {
         return Err("presentation: envelope signing key is not the access cert's access-key".into());
     }
     pres.assertion
@@ -114,7 +114,8 @@ pub fn capture_issuers(msg: &Message) -> Result<Vec<String>, String> {
 /// The on-chain proof's RRSIG window for `domain`, if a valid proof is there.
 pub fn on_chain_window(state: &dyn StateView, domain: &str) -> Option<(i64, i64)> {
     let bytes = fetch_evidence_object(state, &format!("/sys/dnssec/{domain}"))?;
-    sbo_core::attribution::verify_dnssec_proof_for_domain(&bytes, domain).ok()
+    let anchors = crate::validate::load_trust_anchors(state);
+    sbo_core::attribution::verify_dnssec_proof_for_domain_with_anchors(&bytes, domain, &anchors, Some(now_secs())).ok()
 }
 
 /// Does `domain`'s on-chain evidence cover `deadline`?
@@ -129,8 +130,8 @@ pub fn refresh_wire(domain: &str, proof: Vec<u8>) -> Vec<u8> {
         &throwaway,
         "/sys/dnssec/",
         domain,
-        "dnssec.v1",
-        "application/octet-stream",
+        "dnssec.v2",
+        "application/json",
         proof,
         None,
         None,
@@ -138,7 +139,12 @@ pub fn refresh_wire(domain: &str, proof: Vec<u8>) -> Vec<u8> {
     )
 }
 
-/// Capture a fresh RFC 9102 proof for `domain` from live DNS.
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Capture fresh `dnssec.v2` evidence for `domain`: the real chain when it
+/// meets the bar, else the attester's proof, with the issuer's keys.
 pub async fn capture(domain: &str) -> Result<Vec<u8>, String> {
     let resolver: std::net::SocketAddr = sbo_capture::DEFAULT_RESOLVER
         .parse()
@@ -270,7 +276,7 @@ mod tests {
         let m = &msgs[0];
         assert_eq!(m.path.to_string(), "/sys/dnssec/");
         assert_eq!(m.id.as_str(), "example.org");
-        assert_eq!(m.content_schema.as_deref(), Some("dnssec.v1"));
+        assert_eq!(m.content_schema.as_deref(), Some("dnssec.v2"));
         assert!(m.auth_cert.is_none() && m.owner.is_none());
         assert_eq!(m.payload.as_deref(), Some(&b"proof-bytes"[..]));
     }

@@ -733,10 +733,13 @@ impl RepoApi for DaemonState {
                         &format!("/sys/dnssec/{authority}"),
                     )
                     .and_then(|ev| {
-                        sbo_core::attribution::extract_provider_key(&ev, authority).ok()
+                        sbo_core::attribution::extract_provider_key_with_anchors(
+                            &ev, authority, &l2.anchors, Some(now),
+                        )
+                        .ok()
                     });
                     if let Some(key) =
-                        self.status_checker.authority_key(authority, on_chain).await
+                        self.status_checker.authority_key(authority, on_chain, &l2.anchors).await
                     {
                         authority_keys.insert(authority.clone(), key);
                     }
