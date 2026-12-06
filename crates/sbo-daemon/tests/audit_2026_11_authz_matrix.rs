@@ -170,7 +170,7 @@ async fn send(router: axum::Router, r: Request<Body>) -> axum::response::Respons
     router.oneshot(r).await.unwrap()
 }
 
-const SUBMIT_BODY: &[u8] = b"SBO-Version: 0.5\nAction: post\n\n";
+const SUBMIT_BODY: &[u8] = b"SBO-Version: 0.6\nAction: post\n\n";
 
 // ---------------------------------------------------------------------------
 // Matrix: reads are open to everyone

@@ -15,7 +15,7 @@ fn test_parse_header_rejects_crlf() {
 
 #[test]
 fn test_split_message() {
-    let msg = b"SBO-Version: 0.5\nAction: post\n\n{\"hello\":\"world\"}";
+    let msg = b"SBO-Version: 0.6\nAction: post\n\n{\"hello\":\"world\"}";
     let (headers, payload) = sbo_core::wire::split_message(msg).unwrap();
     assert_eq!(headers.len(), 2);
     assert_eq!(payload, b"{\"hello\":\"world\"}");
@@ -23,14 +23,14 @@ fn test_split_message() {
 
 #[test]
 fn test_split_message_no_blank_line() {
-    let msg = b"SBO-Version: 0.5\nAction: post";
+    let msg = b"SBO-Version: 0.6\nAction: post";
     let result = sbo_core::wire::split_message(msg);
     assert!(result.is_err());
 }
 
 #[test]
 fn test_parse_minimal_message() {
-    let msg = b"SBO-Version: 0.5\n\
+    let msg = b"SBO-Version: 0.6\n\
 Action: post\n\
 Path: /test/\n\
 ID: hello\n\
@@ -53,7 +53,7 @@ Signature: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234
 
 #[test]
 fn test_roundtrip_message() {
-    let msg = b"SBO-Version: 0.5\n\
+    let msg = b"SBO-Version: 0.6\n\
 Action: post\n\
 Path: /test/\n\
 ID: hello\n\
@@ -78,7 +78,7 @@ Signature: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234
 fn test_parse_batch() {
     // Create two messages concatenated directly (no separator)
     // Payload {"a":"b"} is 9 bytes
-    let msg1 = b"SBO-Version: 0.5\n\
+    let msg1 = b"SBO-Version: 0.6\n\
 Action: post\n\
 Path: /test/\n\
 ID: first\n\
@@ -92,7 +92,7 @@ Signature: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234
 {\"a\":\"b\"}";
 
     // Payload {"c":"d"} is 9 bytes
-    let msg2 = b"SBO-Version: 0.5\n\
+    let msg2 = b"SBO-Version: 0.6\n\
 Action: post\n\
 Path: /test/\n\
 ID: second\n\
@@ -119,7 +119,7 @@ Signature: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234
 #[test]
 fn test_parse_batch_single_message() {
     // A batch with one message should work
-    let msg = b"SBO-Version: 0.5\n\
+    let msg = b"SBO-Version: 0.6\n\
 Action: post\n\
 Path: /test/\n\
 ID: only\n\

@@ -269,7 +269,7 @@ fn generate_preset(preset: super::super::TestPreset) -> Result<Vec<Vec<u8>>> {
             )])
         }
         super::super::TestPreset::Invalid => {
-            Ok(vec![b"SBO-Version: 0.5\nAction: invalid\n\n".to_vec()])
+            Ok(vec![b"SBO-Version: 0.6\nAction: invalid\n\n".to_vec()])
         }
         super::super::TestPreset::ClaimName => {
             // Claim name "alice" at /sys/names/alice

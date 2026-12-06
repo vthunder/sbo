@@ -320,7 +320,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    // A minimal, valid SBO 0.5 wire message with a distinct ID and body, so we
+    // A minimal, valid SBO 0.6 wire message with a distinct ID and body, so we
     // can assert parse_batch round-trips the batch back into ordered messages.
     fn wire_msg(id: &str, body: &str) -> Vec<u8> {
         // The parser checks Content-Hash against the payload (audit D1).
@@ -329,7 +329,7 @@ mod tests {
         let sig = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\
 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         format!(
-            "SBO-Version: 0.5\n\
+            "SBO-Version: 0.6\n\
 Action: post\n\
 Path: /test/\n\
 ID: {id}\n\

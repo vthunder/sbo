@@ -48,18 +48,6 @@ fn inclusion_proof_verifies_and_tampering_is_detected() {
     assert_eq!(verify_trie_proof(&absent), Ok(true));
 }
 
-/// The Ed25519 wrapper pins key and signature lengths. (Strictness is tested
-/// in sbo-core's `audit_2026_11_ws6.rs`, where both wrappers are reachable.)
-#[test]
-fn ed25519_wrapper_pins_lengths() {
-    use sbo_crypto::ed25519::{PublicKey, Signature};
-    assert!(PublicKey::parse(&format!("ed25519:{}", "ab".repeat(31))).is_err());
-    assert!(PublicKey::parse(&format!("ed25519:{}", "ab".repeat(33))).is_err());
-    assert!(PublicKey::parse(&format!("secp256k1:{}", "ab".repeat(32))).is_err());
-    assert!(Signature::parse(&"ab".repeat(63)).is_err());
-    assert!(Signature::parse(&"ab".repeat(65)).is_err());
-}
-
 /// `verify_kzg_proof` returns `Ok(true)` for any pair of valid G1 points: it
 /// never performs the pairing check. Compile with `--features kzg`.
 #[cfg(feature = "kzg")]

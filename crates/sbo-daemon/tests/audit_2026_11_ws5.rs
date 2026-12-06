@@ -45,7 +45,7 @@ fn authority_keys(authority: &str) -> HashMap<String, sbo_daemon::status::Author
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    HashMap::from([(authority.to_string(), (kp.public_key(), now - 3600, now + 3600))])
+    HashMap::from([(authority.to_string(), (sbo_core::browserid_core::IssuerKeys::from(kp.public_key()), now - 3600, now + 3600))])
 }
 
 // ---------------------------------------------------------------------------

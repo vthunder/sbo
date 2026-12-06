@@ -107,7 +107,7 @@ async fn poc_w5_1_foreign_origin_submit_never_reaches_the_spend_path() {
     let state = Arc::new(RwLock::new(SpendCounter::default()));
     let router = public_router(state.clone());
 
-    let body = b"SBO-Version: 0.5\n".to_vec();
+    let body = b"SBO-Version: 0.6\n".to_vec();
     let resp = router
         .oneshot(
             Request::builder()

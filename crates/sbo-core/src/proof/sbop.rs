@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn test_is_sbop() {
         assert!(is_sbop_message(b"SBOP-Version: 0.1\n"));
-        assert!(!is_sbop_message(b"SBO-Version: 0.5\n"));
+        assert!(!is_sbop_message(b"SBO-Version: 0.6\n"));
     }
 
     #[test]

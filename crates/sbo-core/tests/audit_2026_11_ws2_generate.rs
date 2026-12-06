@@ -1,6 +1,6 @@
 //! Security audit 2026-11, WS2 — conformance-vector GENERATOR.
 //!
-//! Writes `conformance/{wire,batch,ed25519,trie,checkpoint}.json` from a fixed
+//! Writes `conformance/{wire,batch,signatures,trie,checkpoint}.json` from a fixed
 //! seed key so the vectors are reproducible byte-for-byte. Run with
 //!
 //!     cargo test -p sbo-core --test audit_2026_11_ws2_generate -- --ignored
@@ -178,7 +178,7 @@ fn generate_conformance_vectors() {
     vectors.push(vec_entry("W-CH-02", "Content-Hash header altered (signature then fails)", &bad_hash, false, "Wire §Validation 5, 6"));
 
     // ---- canonical form (I2) ----
-    let reordered = base_wire.replacen("SBO-Version: 0.5\nAction: post\n", "Action: post\nSBO-Version: 0.5\n", 1);
+    let reordered = base_wire.replacen("SBO-Version: 0.6\nAction: post\n", "Action: post\nSBO-Version: 0.6\n", 1);
     assert_ne!(reordered, base_wire);
     vectors.push(vec_entry("W-ORD-01", "two headers swapped out of canonical order", &reordered, false, "Wire §Validation 2: headers not in canonical order"));
 
@@ -206,9 +206,9 @@ fn generate_conformance_vectors() {
     assert_ne!(sig_upper, base_wire);
     vectors.push(vec_entry("W-HEX-01", "Signature hex in uppercase", &sig_upper, false, "Wire §Encoding Rules: hex lowercase (S22)"));
     let pk_line = hdrs.iter().find(|(n, _)| n == "Public-Key").unwrap().1.clone();
-    let pk_hex = pk_line.replacen("ed25519:", "", 1);
-    let pk_upper = base_wire.replacen(&pk_line, &format!("ed25519:{}", pk_hex.to_uppercase()), 1);
-    assert!(pk_upper.contains("Public-Key: ed25519:"), "{pk_upper}");
+    let pk_hex = pk_line.replacen("mldsa44:", "", 1);
+    let pk_upper = base_wire.replacen(&pk_line, &format!("mldsa44:{}", pk_hex.to_uppercase()), 1);
+    assert!(pk_upper.contains("Public-Key: mldsa44:"), "{pk_upper}");
     vectors.push(vec_entry("W-HEX-02", "Public-Key hex in uppercase", &pk_upper, false, "Wire §Encoding Rules: hex lowercase (S22)"));
 
     // Header injected AFTER signing: the signer never saw it.
@@ -237,8 +237,8 @@ fn generate_conformance_vectors() {
     vectors.push(vec_entry("W-ENUM-01", "Type: Object (case)", &base_wire.replacen("Type: object\n", "Type: Object\n", 1), false, "Wire §Validation 9"));
     vectors.push(vec_entry("W-ENUM-02", "Action: POST (case)", &base_wire.replacen("Action: post\n", "Action: POST\n", 1), false, "Wire §Validation 8"));
     vectors.push(vec_entry("W-ENUM-03", "Action: create (not a wire action)", &base_wire.replacen("Action: post\n", "Action: create\n", 1), false, "Wire §Validation 8"));
-    vectors.push(vec_entry("W-ENUM-04", "SBO-Version: 0.6", &base_wire.replacen("SBO-Version: 0.5\n", "SBO-Version: 0.6\n", 1), false, "Wire §Validation 7"));
-    vectors.push(vec_entry("W-ENUM-05", "Public-Key with secp256k1 prefix", &base_wire.replacen("Public-Key: ed25519:", "Public-Key: secp256k1:", 1), false, "Wire §Validation 11 (S21: ed25519 is the only REQUIRED algorithm)"));
+    vectors.push(vec_entry("W-ENUM-04", "SBO-Version: 0.5", &base_wire.replacen("SBO-Version: 0.6\n", "SBO-Version: 0.5\n", 1), false, "Wire §Validation 7"));
+    vectors.push(vec_entry("W-ENUM-05", "Public-Key with secp256k1 prefix", &base_wire.replacen("Public-Key: mldsa44:", "Public-Key: secp256k1:", 1), false, "Wire §Validation 11 (secp256k1 is reserved)"));
     vectors.push(vec_entry("W-ENUM-06", "Content-Hash with keccak256 prefix", &base_wire.replacen("Content-Hash: sha256:", "Content-Hash: keccak256:", 1), false, "Wire §Validation 11 (S21)"));
 
     // ---- signature (I7) ----
@@ -314,47 +314,42 @@ fn generate_conformance_vectors() {
     });
     write("batch.json", &batch_doc);
 
-    // ---------------- ed25519 ----------------
-    let msg = b"sbo conformance 2026-11";
+    // ---------------- signatures ----------------
+    let msg = b"sbo conformance 2026-12";
     let sig = key.sign(msg);
     let pk = key.public_key();
-    let mut tampered = sig.0;
+    let pk_s = pk.to_string();
+    let sig_hex = sig.to_hex();
+    let mut tampered = sig.0.clone();
     tampered[3] ^= 0x80;
-    // Non-canonical S: S + L (L = group order). Valid under the group equation,
-    // rejected by any verifier that requires canonical S (RFC 8032 §5.1.7).
-    const L: [u8; 32] = [
-        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
-    ];
-    let mut s_plus_l = sig.0;
-    let mut carry = 0u16;
-    for i in 0..32 {
-        let v = s_plus_l[32 + i] as u16 + L[i] as u16 + carry;
-        s_plus_l[32 + i] = (v & 0xff) as u8;
-        carry = v >> 8;
-    }
-    assert_eq!(carry, 0, "S + L must not overflow 256 bits for this vector");
-    // Small-order public key (the identity point, y = 1) with R = identity and
-    // S = 0 verifies for EVERY message under the non-strict equation.
-    let mut identity_pt = [0u8; 32];
-    identity_pt[0] = 1;
-    let mut small_order_sig = [0u8; 64];
-    small_order_sig[..32].copy_from_slice(&identity_pt);
+    // The frozen WebCrypto RSA-PSS signature (randomized: cannot be regenerated).
+    let rsa: Value = serde_json::from_str(&std::fs::read_to_string(out_dir().join("rsa-pss-frozen.json")).unwrap()).unwrap();
+    let (rsa_pk, rsa_msg, rsa_sig) = (rsa["public_key"].as_str().unwrap(), rsa["message_hex"].as_str().unwrap(), rsa["signature"].as_str().unwrap());
+    let mut rsa_tampered = hex::decode(rsa_sig).unwrap();
+    rsa_tampered[100] ^= 0x01;
+    // The same modulus with its top bit cleared: no longer a 3072-bit modulus.
+    let rsa_short = format!("rsa3072-pss-sha256:7{}", &rsa_pk["rsa3072-pss-sha256:".len() + 1..]);
 
-    let ed = json!({
-        "suite": "sbo conformance 2026-11 / ed25519",
-        "description": "Threat-model I7: both wrappers (`sbo-core::crypto::ed25519::verify`, `sbo-crypto::ed25519::verify`) accept exactly the same signatures, and the spec admits one canonical signature per (key, message): RFC 8032 §5.1.7 canonical S, no small-order keys (D30).",
+    let sigs = json!({
+        "suite": "sbo conformance 2026-12 / signatures",
+        "description": "Wire Format, Signature algorithms (v0.6): `mldsa44` and `rsa3072-pss-sha256`. `public_key` is the on-chain `<identifier>:<hex>` string; the signature's algorithm is the key's. Keys and signatures have exactly the length their algorithm fixes (Rule 10); `ed25519` is an unknown prefix (Rule 11). Every implementation (`sbo-core::crypto::verify`, the same source compiled into `sbo-wasm`) accepts exactly these.",
         "vectors": [
-            { "id": "ED-OK-01", "public_key": hex::encode(pk.bytes), "message_hex": hex::encode(msg), "signature": hex::encode(sig.0), "valid": true },
-            { "id": "ED-REJ-01", "description": "tampered signature", "public_key": hex::encode(pk.bytes), "message_hex": hex::encode(msg), "signature": hex::encode(tampered), "valid": false },
-            { "id": "ED-REJ-02", "description": "wrong message", "public_key": hex::encode(pk.bytes), "message_hex": hex::encode(b"other"), "signature": hex::encode(sig.0), "valid": false },
-            { "id": "ED-REJ-03", "description": "non-canonical S (S + L)", "public_key": hex::encode(pk.bytes), "message_hex": hex::encode(msg), "signature": hex::encode(s_plus_l), "valid": false },
-            { "id": "ED-REJ-04", "description": "small-order public key (identity point), R = identity, S = 0", "public_key": hex::encode(identity_pt), "message_hex": hex::encode(msg), "signature": hex::encode(small_order_sig), "valid": false },
-            { "id": "ED-REJ-05", "description": "public key of 31 bytes", "public_key": hex::encode(&pk.bytes[..31]), "message_hex": hex::encode(msg), "signature": hex::encode(sig.0), "valid": false },
-            { "id": "ED-REJ-06", "description": "signature of 65 bytes", "public_key": hex::encode(pk.bytes), "message_hex": hex::encode(msg), "signature": format!("{}00", hex::encode(sig.0)), "valid": false }
+            { "id": "SIG-OK-01", "description": "ML-DSA-44", "public_key": pk_s, "message_hex": hex::encode(msg), "signature": sig_hex, "valid": true },
+            { "id": "SIG-OK-02", "description": "RSA-PSS 3072 from WebCrypto (frozen)", "public_key": rsa_pk, "message_hex": rsa_msg, "signature": rsa_sig, "valid": true },
+            { "id": "SIG-REJ-01", "description": "tampered ML-DSA signature", "public_key": pk_s, "message_hex": hex::encode(msg), "signature": hex::encode(&tampered), "valid": false },
+            { "id": "SIG-REJ-02", "description": "wrong message", "public_key": pk_s, "message_hex": hex::encode(b"other"), "signature": sig_hex, "valid": false },
+            { "id": "SIG-REJ-03", "description": "ML-DSA public key one byte short", "public_key": &pk_s[..pk_s.len() - 2], "message_hex": hex::encode(msg), "signature": sig_hex, "valid": false },
+            { "id": "SIG-REJ-04", "description": "ML-DSA signature one byte long", "public_key": pk_s, "message_hex": hex::encode(msg), "signature": format!("{sig_hex}00"), "valid": false },
+            { "id": "SIG-REJ-05", "description": "ed25519 is not an algorithm", "public_key": format!("ed25519:{}", "ab".repeat(32)), "message_hex": hex::encode(msg), "signature": "ab".repeat(64), "valid": false },
+            { "id": "SIG-REJ-06", "description": "the ML-DSA key bytes under another identifier", "public_key": pk_s.replacen("mldsa44:", "rsa3072-pss-sha256:", 1), "message_hex": hex::encode(msg), "signature": sig_hex, "valid": false },
+            { "id": "SIG-REJ-07", "description": "tampered RSA-PSS signature", "public_key": rsa_pk, "message_hex": rsa_msg, "signature": hex::encode(&rsa_tampered), "valid": false },
+            { "id": "SIG-REJ-08", "description": "RSA-PSS signature over another message", "public_key": rsa_pk, "message_hex": hex::encode(msg), "signature": rsa_sig, "valid": false },
+            { "id": "SIG-REJ-09", "description": "RSA modulus that is not 3072 bits (top bit clear)", "public_key": rsa_short, "message_hex": rsa_msg, "signature": rsa_sig, "valid": false },
+            { "id": "SIG-REJ-10", "description": "an ML-DSA signature under an RSA key", "public_key": rsa_pk, "message_hex": hex::encode(msg), "signature": sig_hex, "valid": false },
+            { "id": "SIG-REJ-11", "description": "uppercase hex in the key", "public_key": format!("mldsa44:{}", pk_s["mldsa44:".len()..].to_uppercase()), "message_hex": hex::encode(msg), "signature": sig_hex, "valid": false }
         ]
     });
-    write("ed25519.json", &ed);
+    write("signatures.json", &sigs);
 
     // ---------------- trie ----------------
     use sbo_core::SparseTrie;

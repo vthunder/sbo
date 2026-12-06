@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn test_sboq_roundtrip_with_object() {
-        let object_data = b"SBO-Version: 0.5\nPath: /sys/names/\nId: alice\n\n{\"hello\":\"world\"}";
+        let object_data = b"SBO-Version: 0.6\nPath: /sys/names/\nId: alice\n\n{\"hello\":\"world\"}";
 
         let proof = TrieProof {
             state_root: [1u8; 32],

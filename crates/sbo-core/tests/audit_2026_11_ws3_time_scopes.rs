@@ -78,20 +78,23 @@ proptest! {
     }
 
     /// Domain self-cert binding: the inclusion time must lie inside the RRSIG
-    /// window (inclusive both ends) and the key must match in either encoding.
+    /// window (inclusive both ends) and the key's hash must be in the record.
     #[test]
-    fn domain_binding_window_is_inclusive(inception in 0i64..1000, len in 0i64..1000, t in -100i64..2100, hex_form in any::<bool>()) {
+    fn domain_binding_window_is_inclusive(inception in 0i64..1000, len in 0i64..1000, t in -100i64..2100) {
+        let record = |k: &browserid_core::PublicKey| {
+            browserid_core::DnsRecord::parse(&browserid_core::DnsRecord::format(std::slice::from_ref(k), None)).unwrap()
+        };
         let kp = KeyPair::generate();
         let pk = kp.public_key();
-        let key = if hex_form { pk.to_chain() } else { pk.to_typed() };
-        let r = check_domain_binding(&key, &pk, inception, inception + len, t);
+        let key = pk.to_chain();
+        let r = check_domain_binding(&key, &record(&pk), inception, inception + len, t);
         let inside = t >= inception && t <= inception + len;
         prop_assert_eq!(r.is_ok(), inside);
         let is_window_err = matches!(r, Err(AttributionError::EvidenceWindowMismatch { .. }));
         if !inside { prop_assert!(is_window_err); }
         // Wrong key, inside the window: KeyMismatch.
         let other = KeyPair::generate().public_key();
-        let is_key_err = matches!(check_domain_binding(&key, &other, inception, inception + len, inception), Err(AttributionError::KeyMismatch));
+        let is_key_err = matches!(check_domain_binding(&key, &record(&other), inception, inception + len, inception), Err(AttributionError::KeyMismatch));
         prop_assert!(is_key_err);
     }
 }
@@ -241,7 +244,7 @@ proptest! {
         let (pres, idp, key) = presentation(now, 300);
         let (inc, exp) = (now + lo, now + lo + len);
         let t = now + t_off;
-        let proven = vec![(IDP.to_string(), idp.public_key(), inc, exp)];
+        let proven = vec![(IDP.to_string(), browserid_core::IssuerKeys::from(idp.public_key()), inc, exp)];
         let r = verify_device_attribution_with_provider_keys(&key, reparse(&pres), &proven, AUD, t, Some(now), &TrustAnchors::default());
         let ac_iat = pres.access_cert.claims().iat;
         if t < inc || t > exp {
@@ -269,7 +272,7 @@ proptest! {
     fn expiries_are_judged_at_the_authoring_instant(assertion_secs in 60i64..600, lag in 0i64..1200) {
         let now = fixed_clock::NOW;
         let (pres, idp, key) = presentation(now, assertion_secs);
-        let proven = vec![(IDP.to_string(), idp.public_key(), now - 86_400, now + 86_400)];
+        let proven = vec![(IDP.to_string(), browserid_core::IssuerKeys::from(idp.public_key()), now - 86_400, now + 86_400)];
         let inclusion = now + lag;
         let authored = now;
         let r_authored = verify_device_attribution_with_provider_keys(&key, reparse(&pres), &proven, AUD, inclusion, Some(authored), &TrustAnchors::default());

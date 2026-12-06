@@ -121,14 +121,14 @@ fn identifier_vectors_wasm_grammar() {
 const ED_EXPECTED_FAIL: &[(&str, &str)] = &[];
 
 #[test]
-fn ed25519_vectors_wasm_wrapper() {
-    let doc = load("ed25519.json");
+fn signature_vectors() {
+    let doc = load("signatures.json");
     let mut results = Vec::new();
     for v in doc["vectors"].as_array().unwrap() {
         let id = v["id"].as_str().unwrap().to_string();
         let expected = v["valid"].as_bool().unwrap();
         let msg = hex::decode(v["message_hex"].as_str().unwrap()).unwrap();
-        let pk = PublicKey::parse(&format!("ed25519:{}", v["public_key"].as_str().unwrap()));
+        let pk = PublicKey::parse(v["public_key"].as_str().unwrap());
         let sig = Signature::parse(v["signature"].as_str().unwrap());
         let (actual, detail) = match (pk, sig) {
             (Ok(pk), Ok(sig)) => match sbo_wasm::crypto::verify(&pk, &msg, &sig) {
@@ -139,5 +139,5 @@ fn ed25519_vectors_wasm_wrapper() {
         };
         results.push((id, expected, actual, detail));
     }
-    judge("ed25519/wasm", results, ED_EXPECTED_FAIL);
+    judge("signatures/wasm", results, ED_EXPECTED_FAIL);
 }

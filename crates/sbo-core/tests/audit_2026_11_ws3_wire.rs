@@ -102,35 +102,16 @@ proptest! {
         prop_assert!(verify_message(&parsed).is_err());
     }
 
-    /// Both ed25519 wrappers (`sbo-core::crypto` and `sbo-crypto`) return the
-    /// same verdict on the same (key, message, signature) — I7.
+    /// A signature verifies; any single flipped bit of it does not — I7.
     #[test]
-    fn two_ed25519_wrappers_agree(seed in any::<u8>(), msg in payload(), tamper in any::<bool>(), bit in 0usize..512) {
+    fn a_tampered_signature_never_verifies(seed in any::<u8>(), msg in payload(), tamper in any::<bool>(), bit in 0usize..(2420 * 8)) {
         let key = key_from_seed(seed);
         let mut sig = key.sign(&msg);
         if tamper {
-            sig.0[bit % 64] ^= 1 << (bit % 8);
+            sig.0[bit / 8] ^= 1 << (bit % 8);
         }
-        let core_pk = key.public_key();
-        let core_ok = sbo_core::crypto::verify(&core_pk, &msg, &sig).is_ok();
-        let new_pk = sbo_crypto::ed25519::PublicKey { bytes: core_pk.bytes };
-        let new_sig = sbo_crypto::ed25519::Signature(sig.0);
-        let new_ok = sbo_crypto::ed25519::verify(&new_pk, &msg, &new_sig).is_ok();
-        prop_assert_eq!(core_ok, new_ok);
-        prop_assert_eq!(core_ok, !tamper || core_ok);
-    }
-
-    /// A signature whose `S` half is non-canonical (high bit set ⇒ S ≥ L) is
-    /// rejected by both wrappers: no S-malleability through either path.
-    #[test]
-    fn non_canonical_s_is_rejected_by_both(seed in any::<u8>(), msg in payload()) {
-        let key = key_from_seed(seed);
-        let mut sig = key.sign(&msg);
-        sig.0[63] |= 0x80;
-        let core_pk = key.public_key();
-        prop_assert!(sbo_core::crypto::verify(&core_pk, &msg, &sig).is_err());
-        let new_pk = sbo_crypto::ed25519::PublicKey { bytes: core_pk.bytes };
-        prop_assert!(sbo_crypto::ed25519::verify(&new_pk, &msg, &sbo_crypto::ed25519::Signature(sig.0)).is_err());
+        let ok = sbo_core::crypto::verify(&key.public_key(), &msg, &sig).is_ok();
+        prop_assert_eq!(ok, !tamper);
     }
 
     /// Identifier grammar (core §Identifier Syntax): `sbo-core::Id` accepts

@@ -349,7 +349,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        HashMap::from([(authority.to_string(), (kp.public_key(), now - 3600, now + 3600))])
+        HashMap::from([(authority.to_string(), (sbo_core::browserid_core::IssuerKeys::from(kp.public_key()), now - 3600, now + 3600))])
     }
 
     #[tokio::test]
@@ -370,7 +370,7 @@ mod tests {
         let kp = sbo_core::browserid_core::KeyPair::generate();
         let keys = HashMap::from([(
             "browserid.me".to_string(),
-            (kp.public_key(), 0i64, 1i64), // window long past
+            (sbo_core::browserid_core::IssuerKeys::from(kp.public_key()), 0i64, 1i64), // window long past
         )]);
         let refs = vec![(
             "warrant",

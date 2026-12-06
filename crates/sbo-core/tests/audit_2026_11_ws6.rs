@@ -192,62 +192,56 @@ fn d3_every_accepted_message_is_canonical() {
 }
 
 // ---------------------------------------------------------------------------
-// D2 / I7: strict Ed25519 verification
+// I7: one accepted signature form per algorithm
 // ---------------------------------------------------------------------------
 
-/// The identity point as a public key with an all-zero S and R = identity
-/// satisfies `[S]B = R + [k]A` for every message. Non-strict verification
-/// accepts it; `verify_strict` rejects small-order keys.
+/// A signature verifies only under the key and message it was made for, and
+/// only with exactly the length its key's algorithm fixes.
 #[test]
-fn w6_1_small_order_public_key_universal_signature_is_rejected() {
-    let mut pk_bytes = [0u8; 32];
-    pk_bytes[0] = 1; // the identity point, compressed
-    let mut sig = [0u8; 64];
-    sig[0] = 1; // R = identity, S = 0
-    let pk = PublicKey { bytes: pk_bytes };
-    let r = sbo_core::crypto::verify(&pk, b"anything at all", &Signature(sig));
-    assert!(r.is_err(), "sbo-core wrapper accepted a universal forgery under a small-order key");
-
-    let pk2 = sbo_core::ed25519_new::PublicKey { bytes: pk_bytes };
-    let r2 = sbo_core::ed25519_new::verify(&pk2, b"anything at all", &sbo_core::ed25519_new::Signature(sig));
-    assert!(r2.is_err(), "sbo-crypto wrapper accepted a universal forgery under a small-order key");
-}
-
-/// Both wrappers must agree on a non-canonical S (S + L). ed25519-dalek 2.x
-/// rejects it; this pins that neither wrapper re-admits it.
-#[test]
-fn i7_non_canonical_scalar_is_rejected_by_both_wrappers() {
+fn i7_signatures_bind_key_message_and_length() {
     let key = SigningKey::generate();
     let m = b"msg";
     let good = key.sign(m);
-    // L = 2^252 + 27742317777372353535851937790883648493, little-endian.
-    let l: [u8; 32] = [
-        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
-    ];
-    let mut bad = good.0;
-    let mut carry = 0u16;
-    for i in 0..32 {
-        let v = bad[32 + i] as u16 + l[i] as u16 + carry;
-        bad[32 + i] = v as u8;
-        carry = v >> 8;
-    }
     assert!(sbo_core::crypto::verify(&key.public_key(), m, &good).is_ok());
-    let a = sbo_core::crypto::verify(&key.public_key(), m, &Signature(bad)).is_err();
-    let pk2 = sbo_core::ed25519_new::PublicKey { bytes: key.public_key().bytes };
-    let b = sbo_core::ed25519_new::verify(&pk2, m, &sbo_core::ed25519_new::Signature(bad)).is_err();
-    assert!(a && b, "S+L accepted (core rejects: {a}, crypto rejects: {b})");
+    assert!(sbo_core::crypto::verify(&key.public_key(), b"other", &good).is_err());
+    assert!(sbo_core::crypto::verify(&SigningKey::generate().public_key(), m, &good).is_err());
+    let mut flipped = good.clone();
+    flipped.0[7] ^= 1;
+    assert!(sbo_core::crypto::verify(&key.public_key(), m, &flipped).is_err());
+    let mut long = good.clone();
+    long.0.push(0);
+    assert!(sbo_core::crypto::verify(&key.public_key(), m, &long).is_err());
+    let mut short = good.clone();
+    short.0.pop();
+    assert!(sbo_core::crypto::verify(&key.public_key(), m, &short).is_err());
+    assert!(sbo_core::crypto::verify(&key.public_key(), m, &Signature::unsigned()).is_err());
 }
 
 #[test]
 fn key_and_signature_lengths_and_algorithms_are_pinned() {
-    for bad in ["ed25519:", &format!("ed25519:{}", "ab".repeat(31)), &format!("ed25519:{}", "ab".repeat(33)), &format!("bls12-381:{}", "ab".repeat(32)), &format!("ed25519:{}", "zz".repeat(32))] {
-        assert!(PublicKey::parse(bad).is_err(), "accepted key {bad}");
-        assert!(sbo_core::ed25519_new::PublicKey::parse(bad).is_err(), "sbo-crypto accepted key {bad}");
+    let good = SigningKey::generate().public_key().to_string();
+    assert!(PublicKey::parse(&good).is_ok());
+    let hex_part = &good["mldsa44:".len()..];
+    for bad in [
+        "mldsa44:".to_string(),
+        good[..good.len() - 2].to_string(),
+        format!("{good}ab"),
+        format!("ed25519:{}", "ab".repeat(32)),
+        format!("bls12-381:{}", "ab".repeat(48)),
+        format!("secp256k1:{}", "ab".repeat(33)),
+        format!("mldsa44:{}", "zz".repeat(1312)),
+        format!("mldsa44:{}", hex_part.to_uppercase()),
+        format!("rsa3072-pss-sha256:{hex_part}"),
+        // An RSA modulus must be exactly 3072 bits (top bit set) and odd.
+        format!("rsa3072-pss-sha256:7f{}", "ab".repeat(383)),
+        format!("rsa3072-pss-sha256:{}aa", "ab".repeat(383)),
+        hex_part.to_string(),
+    ] {
+        assert!(PublicKey::parse(&bad).is_err(), "accepted key {}…", &bad[..bad.len().min(40)]);
     }
-    for bad in ["", &"ab".repeat(63), &"ab".repeat(65), &"zz".repeat(64)] {
+    assert!(PublicKey::parse(&format!("rsa3072-pss-sha256:{}", "ab".repeat(384))).is_ok());
+    for bad in ["", "zz", "AB"] {
         assert!(Signature::parse(bad).is_err());
-        assert!(sbo_core::ed25519_new::Signature::parse(bad).is_err());
     }
     assert!(ContentHash::parse(&format!("keccak256:{}", "ab".repeat(32))).is_err());
     assert!(ContentHash::parse(&format!("sha256:{}", "ab".repeat(31))).is_err());
@@ -338,7 +332,7 @@ fn size_bounds_reject_before_any_slice() {
     assert!(wire::parse(&b).is_err());
     let big = vec![b'x'; wire::MAX_SUBMISSION_BYTES + 1];
     assert!(wire::parse_batch(&big).is_err());
-    let mut huge_header = b"SBO-Version: 0.5\nAction: post\nPath: /a/\nID: x\nType: object\nContent-Type: ".to_vec();
+    let mut huge_header = b"SBO-Version: 0.6\nAction: post\nPath: /a/\nID: x\nType: object\nContent-Type: ".to_vec();
     huge_header.extend(std::iter::repeat(b'a').take(wire::MAX_HEADER_BLOCK_BYTES));
     huge_header.extend_from_slice(b"\n\n");
     assert!(wire::parse(&huge_header).is_err());

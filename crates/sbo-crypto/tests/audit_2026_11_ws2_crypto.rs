@@ -1,9 +1,8 @@
 //! Security audit 2026-11, WS2 — conformance RUNNER for `sbo-crypto`
-//! (the no_std ed25519 wrapper the zkVM guest uses; the two trie hashers:
+//! (the two trie hashers:
 //! `SparseTrie` (builder) and `PartialTrie` (verifier, also the guest's
 //! `verify_state_transition` path)).
 
-use sbo_crypto::ed25519::{PublicKey, Signature};
 use sbo_crypto::trie::{compute_trie_root, PartialTrie, SparseTrie};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -29,31 +28,6 @@ fn judge(suite: &str, results: Vec<(String, bool, bool, String)>, expected_fail:
     eprintln!("{suite}: {agree} agree, {} expected-fail, {} unexpected", expected_fail.len(), unexpected.len());
     assert!(unexpected.is_empty(), "{suite}: unexpected disagreements:\n{}", unexpected.join("\n"));
     assert!(fixed.is_empty(), "{suite}:\n{}", fixed.join("\n"));
-}
-
-/// `verify_strict` since sbo-cusw: nothing expected to fail.
-const ED_EXPECTED_FAIL: &[(&str, &str)] = &[];
-
-#[test]
-fn ed25519_vectors_sbo_crypto_wrapper() {
-    let doc = load("ed25519.json");
-    let mut results = Vec::new();
-    for v in doc["vectors"].as_array().unwrap() {
-        let id = v["id"].as_str().unwrap().to_string();
-        let expected = v["valid"].as_bool().unwrap();
-        let msg = hex::decode(v["message_hex"].as_str().unwrap()).unwrap();
-        let pk = PublicKey::parse(&format!("ed25519:{}", v["public_key"].as_str().unwrap()));
-        let sig = Signature::parse(v["signature"].as_str().unwrap());
-        let (actual, detail) = match (pk, sig) {
-            (Ok(pk), Ok(sig)) => match sbo_crypto::ed25519::verify(&pk, &msg, &sig) {
-                Ok(()) => (true, "verified".to_string()),
-                Err(e) => (false, format!("{e:?}")),
-            },
-            (pk, sig) => (false, format!("parse: pk {} sig {}", pk.is_ok(), sig.is_ok())),
-        };
-        results.push((id, expected, actual, detail));
-    }
-    judge("ed25519/sbo-crypto", results, ED_EXPECTED_FAIL);
 }
 
 fn objects_of(v: &Value) -> Vec<(Vec<String>, [u8; 32])> {

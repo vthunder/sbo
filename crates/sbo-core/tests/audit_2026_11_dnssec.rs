@@ -4,19 +4,18 @@
 //! the verifier level. Everything here runs offline:
 //!
 //! - `fixtures/mingo-place-browserid.rfc9102` is a real chain for
-//!   `_browserid.mingo.place` captured with `sbo-capture`'s `capture_fixture`
-//!   test (read-only DNS). Its RRSIG window is fixed at capture time and the
-//!   tests pin an inclusion time inside it, so the file never goes stale.
-//! - Synthetic chains come from `sbo_core::dnssec_fixture` (a test P-256 zone
-//!   signer; `dnssec-prover` has no Ed25519, W6-2), rooted at a key the test
-//!   pins as its own DNS root.
+//!   `_browserid.mingo.place` captured before v0.6 (read-only DNS). It is
+//!   signed with algorithms 8 and 13, so it is the standing example of a
+//!   valid real chain below the bar.
+//! - Synthetic chains come from `sbo_core::dnssec_fixture` (ML-DSA-44 zones,
+//!   DNSSEC algorithm 18), rooted at a key the test pins as its own DNS root.
 
 use sbo_core::attribution::{
     check_dnssec_refresh_monotonic, dnssec_proof_freshness, extract_provider_key_with_anchors,
-    verify_dnssec_proof_for_domain, verify_dnssec_proof_for_domain_with_anchors, verify_domain_self_cert_with_anchors,
-    AttributionError, RootKsk, TrustAnchors,
+    verify_dnssec_proof_for_domain_with_anchors, verify_domain_self_cert_with_anchors, AttributionError, BarEntry,
+    Evidence, EvidenceAnchor, RootKsk, TrustAnchors,
 };
-use sbo_core::dnssec_fixture::{browserid_txt, dns_root_v1, ChainSpec, SyntheticRoot, ZoneKey};
+use sbo_core::dnssec_fixture::{bar, browserid_txt, dns_root_v1, ChainSpec, SyntheticRoot, ZoneKey};
 
 const MINGO_FIXTURE: &[u8] = include_bytes!("fixtures/mingo-place-browserid.rfc9102");
 /// Inclusion time inside the captured fixture's RRSIG window.
@@ -27,26 +26,50 @@ const T1: i64 = 1_700_100_000;
 const T2: i64 = 1_700_200_000;
 
 fn pinned(root: &SyntheticRoot) -> TrustAnchors {
-    TrustAnchors::default().with_dns_root(vec![root.root_ksk(0, None)])
+    root.anchors()
+}
+
+/// The captured chain as `dnssec.v2` real-root evidence.
+fn mingo_evidence() -> Vec<u8> {
+    let key = browserid_core::KeyPair::generate().public_key();
+    Evidence::new(EvidenceAnchor::DnsRoot, MINGO_FIXTURE, vec![key]).encode()
 }
 
 // ───────────────────────── W6-5: the real captured chain ─────────────────────────
 
-/// The captured mingo.place chain validates against the library's IANA anchors
-/// (no pin) at an inclusion time inside its window, and binds to mingo.place only.
+/// The captured mingo.place chain is a valid real chain (it validates against
+/// the library's IANA anchors), and it is below the bar: algorithms 8 and 13.
 #[test]
-fn real_mingo_place_chain_validates_offline_against_iana_root() {
-    let (inception, expiration) = verify_dnssec_proof_for_domain(MINGO_FIXTURE, "mingo.place").unwrap();
-    assert!(inception <= MINGO_T && MINGO_T <= expiration, "pin MINGO_T inside [{inception}, {expiration}]");
+fn real_ecdsa_chain_is_below_the_bar() {
+    let anchors = TrustAnchors::default().with_bar(bar());
     assert!(matches!(
-        verify_dnssec_proof_for_domain(MINGO_FIXTURE, "example.com"),
+        verify_dnssec_proof_for_domain_with_anchors(&mingo_evidence(), "mingo.place", &anchors, Some(MINGO_T)),
+        Err(AttributionError::BelowBar(8 | 13))
+    ));
+    // No bar pinned at all: no real chain qualifies either.
+    assert!(matches!(
+        verify_dnssec_proof_for_domain_with_anchors(&mingo_evidence(), "mingo.place", &TrustAnchors::default(), Some(MINGO_T)),
+        Err(AttributionError::BelowBar(_))
+    ));
+    // Under a bar that admitted its algorithms the chain itself would pass,
+    // and the proven record is then refused for what it is: a `v=browserid1`
+    // record, which v0.6 ignores.
+    let lax = TrustAnchors::default().with_bar(vec![BarEntry { algorithms: vec![8, 13, 18], valid_from: 0 }]);
+    assert!(matches!(
+        verify_dnssec_proof_for_domain_with_anchors(&mingo_evidence(), "mingo.place", &lax, Some(MINGO_T)),
         Err(AttributionError::MissingProviderRecord(_))
+    ));
+    // The bare chain, without the v2 wrapper, is not evidence.
+    assert!(matches!(
+        verify_dnssec_proof_for_domain_with_anchors(MINGO_FIXTURE, "mingo.place", &lax, Some(MINGO_T)),
+        Err(AttributionError::EvidenceParse)
     ));
 }
 
-/// The same real chain validates when `/sys/trust/dns-root` pins the IANA root
-/// KSKs — taken from the chain's own root DNSKEY RRset, so the test does not
-/// hardcode IANA key material — and fails when it pins something else.
+/// The real chain validates only against the real root: with
+/// `/sys/trust/dns-root` pinning the IANA KSKs (taken from the chain's own
+/// root DNSKEY RRset) it gets as far as the record; pinned to another root it
+/// does not validate at all.
 #[test]
 fn real_chain_validates_against_pinned_iana_history_only() {
     use dnssec_prover::rr::RR;
@@ -66,12 +89,18 @@ fn real_chain_validates_against_pinned_iana_history_only() {
         })
         .collect();
     assert!(!history.is_empty(), "the chain carries the root KSK set");
-    let anchors = TrustAnchors::parse_dns_root(&dns_root_v1(&history)).map(|k| TrustAnchors::default().with_dns_root(k)).unwrap();
-    verify_dnssec_proof_for_domain_with_anchors(MINGO_FIXTURE, "mingo.place", &anchors, Some(MINGO_T)).unwrap();
+    let lax = vec![BarEntry { algorithms: vec![8, 13, 18], valid_from: 0 }];
+    let anchors = TrustAnchors::parse_dns_root(&dns_root_v1(&history))
+        .map(|k| TrustAnchors::default().with_dns_root(k).with_bar(lax.clone()))
+        .unwrap();
+    assert!(matches!(
+        verify_dnssec_proof_for_domain_with_anchors(&mingo_evidence(), "mingo.place", &anchors, Some(MINGO_T)),
+        Err(AttributionError::MissingProviderRecord(_))
+    ));
 
     let other = SyntheticRoot::generate();
     assert!(matches!(
-        verify_dnssec_proof_for_domain_with_anchors(MINGO_FIXTURE, "mingo.place", &pinned(&other), Some(MINGO_T)),
+        verify_dnssec_proof_for_domain_with_anchors(&mingo_evidence(), "mingo.place", &pinned(&other).with_bar(lax), Some(MINGO_T)),
         Err(AttributionError::EvidenceInvalid(_))
     ));
 }
@@ -87,18 +116,18 @@ fn d6_non_iana_root_validates_when_pinned_and_rejects_when_not() {
     let chain = root.browserid_chain("example.test", &browserid_txt(&provider.public_key()), T0, T2);
 
     let (key, ..) = extract_provider_key_with_anchors(&chain, "example.test", &pinned(&root), Some(T1)).unwrap();
-    assert_eq!(key.as_bytes(), provider.public_key().as_bytes());
+    assert_eq!(key.keys(), [provider.public_key()]);
 
     // Not pinned: the library's IANA set does not know this root.
     assert!(matches!(
-        extract_provider_key_with_anchors(&chain, "example.test", &TrustAnchors::default(), Some(T1)),
+        extract_provider_key_with_anchors(&chain, "example.test", &TrustAnchors::default().with_bar(bar()), Some(T1)),
         Err(AttributionError::EvidenceInvalid(_))
     ));
     // Pinned to a different root: rejected.
     let other = SyntheticRoot::generate();
     assert!(extract_provider_key_with_anchors(&chain, "example.test", &pinned(&other), Some(T1)).is_err());
     // Pinned history with no key active at the inclusion time: fail closed.
-    let expired = TrustAnchors::default().with_dns_root(vec![root.root_ksk(0, Some(T0 - 1))]);
+    let expired = TrustAnchors::default().with_dns_root(vec![root.root_ksk(0, Some(T0 - 1))]).with_bar(bar());
     assert!(matches!(
         extract_provider_key_with_anchors(&chain, "example.test", &expired, Some(T1)),
         Err(AttributionError::NoActiveRootAnchor(_))
@@ -118,7 +147,8 @@ fn d6_rollover_history_spans_old_and_new_evidence() {
 
     // Old key retired at T1, new key current from T1 on.
     let history = TrustAnchors::default()
-        .with_dns_root(vec![old_root.root_ksk(0, Some(T1 - 1)), new_root.root_ksk(T1, None)]);
+        .with_dns_root(vec![old_root.root_ksk(0, Some(T1 - 1)), new_root.root_ksk(T1, None)])
+        .with_bar(bar());
 
     let before = Some(T1 - 10);
     let after = Some(T1 + 10);
@@ -135,7 +165,7 @@ fn d6_domain_self_cert_uses_pinned_root() {
     let root = SyntheticRoot::generate();
     let provider = browserid_core::KeyPair::generate();
     let chain = root.browserid_chain("example.test", &browserid_txt(&provider.public_key()), T0, T2);
-    let domain_key = provider.public_key().to_typed();
+    let domain_key = provider.public_key().to_chain();
     verify_domain_self_cert_with_anchors(&domain_key, &chain, "example.test", T1, &pinned(&root)).unwrap();
     assert!(verify_domain_self_cert_with_anchors(&domain_key, &chain, "example.test", T1, &TrustAnchors::default()).is_err());
     // Window is still enforced at the inclusion time.
@@ -158,9 +188,9 @@ fn d33_refresh_cannot_lower_rrsig_expiration() {
     let older = dnssec_proof_freshness(&root.browserid_chain("example.test", &txt, T0, T2 - 1), "example.test", &anchors, Some(T1)).unwrap();
     let same = dnssec_proof_freshness(&root.browserid_chain("example.test", &txt, T0, T2), "example.test", &anchors, Some(T1)).unwrap();
     let newer = dnssec_proof_freshness(&root.browserid_chain("example.test", &txt, T0, T2 + 1), "example.test", &anchors, Some(T1)).unwrap();
-    assert!(matches!(check_dnssec_refresh_monotonic(&older, &incumbent), Err(AttributionError::RefreshRollback(_))));
-    check_dnssec_refresh_monotonic(&same, &incumbent).unwrap();
-    check_dnssec_refresh_monotonic(&newer, &incumbent).unwrap();
+    assert!(matches!(check_dnssec_refresh_monotonic(&older, &incumbent, T1), Err(AttributionError::RefreshRollback(_))));
+    check_dnssec_refresh_monotonic(&same, &incumbent, T1).unwrap();
+    check_dnssec_refresh_monotonic(&newer, &incumbent, T1).unwrap();
 }
 
 /// AUDIT-2026-11 D33 (Q16 (a)): a proof carrying a pre-rotation DNSKEY set —
@@ -187,6 +217,6 @@ fn d33_refresh_cannot_carry_an_older_dnskey_set() {
         .build(&root);
     let stale = dnssec_proof_freshness(&pre_rotation, "example.test", &anchors, Some(T1 + 1)).unwrap();
     assert!(stale.expiration > incumbent.expiration);
-    assert!(matches!(check_dnssec_refresh_monotonic(&stale, &incumbent), Err(AttributionError::RefreshRollback(_))));
+    assert!(matches!(check_dnssec_refresh_monotonic(&stale, &incumbent, T1), Err(AttributionError::RefreshRollback(_))));
     assert_ne!(stale.key_tags, incumbent.key_tags);
 }
