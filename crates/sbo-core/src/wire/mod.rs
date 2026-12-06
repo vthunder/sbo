@@ -25,7 +25,7 @@ mod related_tests {
             id: Id::new("post_1").unwrap(),
             object_type: ObjectType::Object,
             signing_key: key.public_key(),
-            signature: Signature([0u8; 64]),
+            signature: Signature::unsigned(),
             content_type: Some("application/json".into()),
             content_hash: Some(crate::crypto::ContentHash::sha256(b"{}")),
             payload: Some(b"{}".to_vec()),

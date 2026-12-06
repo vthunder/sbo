@@ -17,18 +17,35 @@ use thiserror::Error;
 
 /// Key algorithm identifier
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum KeyAlgorithm {
-    Ed25519,
-    #[serde(rename = "bls12-381")]
-    Bls12381,
+    /// ML-DSA-44. The key file holds `mldsa44:<hex of the 32-byte seed>`.
+    #[serde(rename = "mldsa44")]
+    MlDsa44,
+}
+
+/// The prefix of a stored signing key: the algorithm identifier.
+const KEY_PREFIX: &str = "mldsa44:";
+
+/// Parse a stored signing key, `mldsa44:<hex seed>`. A bare or otherwise
+/// prefixed key (an Ed25519 key from before v0.6) is refused: it is not
+/// converted, a new key is generated instead.
+fn parse_stored(content: &str) -> Result<SigningKey, KeyringError> {
+    let key_hex = content.trim().strip_prefix(KEY_PREFIX).ok_or_else(|| {
+        KeyringError::UnsupportedAlgorithm("expected an mldsa44: key; keys from before v0.6 cannot be used".to_string())
+    })?;
+    let key_bytes =
+        hex::decode(key_hex).map_err(|e| KeyringError::InvalidFormat(format!("invalid hex: {}", e)))?;
+    let seed: [u8; 32] = key_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| KeyringError::InvalidFormat(format!("expected 32 bytes, got {}", key_bytes.len())))?;
+    Ok(SigningKey::from_bytes(&seed))
 }
 
 impl std::fmt::Display for KeyAlgorithm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            KeyAlgorithm::Ed25519 => write!(f, "ed25519"),
-            KeyAlgorithm::Bls12381 => write!(f, "bls12-381"),
+            KeyAlgorithm::MlDsa44 => write!(f, "mldsa44"),
         }
     }
 }
@@ -240,7 +257,7 @@ impl Keyring {
         )
     }
 
-    /// Generate a new Ed25519 key with the given alias
+    /// Generate a new ML-DSA-44 key with the given alias
     pub fn generate(&mut self, alias: &str) -> Result<PublicKey, KeyringError> {
         Self::validate_alias(alias)?;
 
@@ -253,7 +270,7 @@ impl Keyring {
         let public_key = signing_key.public_key();
 
         // Save secret key to file
-        let key_content = format!("ed25519:{}", hex::encode(signing_key.to_bytes()));
+        let key_content = format!("{}{}", KEY_PREFIX, hex::encode(signing_key.to_bytes()));
         let key_path = self.key_path(alias);
         let temp_path = key_path.with_extension("key.tmp");
 
@@ -269,7 +286,7 @@ impl Keyring {
 
         // Update metadata
         let entry = KeyEntry {
-            algorithm: KeyAlgorithm::Ed25519,
+            algorithm: KeyAlgorithm::MlDsa44,
             public_key: public_key.to_string(),
             created_at: Self::now_iso8601(),
             identities: Vec::new(),
@@ -285,7 +302,7 @@ impl Keyring {
         Ok(public_key)
     }
 
-    /// Import a key from hex string (with algorithm prefix like "ed25519:...")
+    /// Import a key from hex string (`mldsa44:<hex seed>`)
     pub fn import_hex(&mut self, alias: &str, hex_str: &str) -> Result<PublicKey, KeyringError> {
         Self::validate_alias(alias)?;
 
@@ -293,42 +310,11 @@ impl Keyring {
             return Err(KeyringError::KeyExists(alias.to_string()));
         }
 
-        // Parse algorithm prefix
-        let (algorithm, key_hex) = if let Some(rest) = hex_str.strip_prefix("ed25519:") {
-            (KeyAlgorithm::Ed25519, rest)
-        } else if let Some(rest) = hex_str.strip_prefix("bls12-381:") {
-            (KeyAlgorithm::Bls12381, rest)
-        } else {
-            // Assume ed25519 if no prefix (for backwards compatibility)
-            (KeyAlgorithm::Ed25519, hex_str)
-        };
-
-        // Currently only Ed25519 signing is supported
-        if algorithm != KeyAlgorithm::Ed25519 {
-            return Err(KeyringError::UnsupportedAlgorithm(format!(
-                "{} signing not yet implemented",
-                algorithm
-            )));
-        }
-
-        // Validate and parse key
-        let key_bytes = hex::decode(key_hex)
-            .map_err(|e| KeyringError::InvalidFormat(format!("invalid hex: {}", e)))?;
-
-        if key_bytes.len() != 32 {
-            return Err(KeyringError::InvalidFormat(format!(
-                "expected 32 bytes, got {}",
-                key_bytes.len()
-            )));
-        }
-
-        let mut seed = [0u8; 32];
-        seed.copy_from_slice(&key_bytes);
-        let signing_key = SigningKey::from_bytes(&seed);
+        let signing_key = parse_stored(hex_str)?;
         let public_key = signing_key.public_key();
 
         // Save key file
-        let key_content = format!("{}:{}", algorithm, key_hex);
+        let key_content = format!("{}{}", KEY_PREFIX, hex::encode(signing_key.to_bytes()));
         let key_path = self.key_path(alias);
         let temp_path = key_path.with_extension("key.tmp");
 
@@ -344,7 +330,7 @@ impl Keyring {
 
         // Update metadata
         let entry = KeyEntry {
-            algorithm,
+            algorithm: KeyAlgorithm::MlDsa44,
             public_key: public_key.to_string(),
             created_at: Self::now_iso8601(),
             identities: Vec::new(),
@@ -406,39 +392,12 @@ impl Keyring {
         &self.metadata.keys
     }
 
-    /// Get SigningKey by alias (Ed25519 only for now)
+    /// Get SigningKey by alias
     pub fn get_signing_key(&self, alias: &str) -> Result<SigningKey, KeyringError> {
-        let entry = self
-            .metadata
-            .keys
-            .get(alias)
-            .ok_or_else(|| KeyringError::KeyNotFound(alias.to_string()))?;
-
-        if entry.algorithm != KeyAlgorithm::Ed25519 {
-            return Err(KeyringError::UnsupportedAlgorithm(format!(
-                "{} signing not yet implemented",
-                entry.algorithm
-            )));
+        if !self.metadata.keys.contains_key(alias) {
+            return Err(KeyringError::KeyNotFound(alias.to_string()));
         }
-
-        let key_content = self.export(alias)?;
-        let key_hex = key_content
-            .strip_prefix("ed25519:")
-            .ok_or_else(|| KeyringError::InvalidFormat("missing ed25519: prefix".to_string()))?;
-
-        let key_bytes = hex::decode(key_hex)
-            .map_err(|e| KeyringError::InvalidFormat(format!("invalid hex: {}", e)))?;
-
-        if key_bytes.len() != 32 {
-            return Err(KeyringError::InvalidFormat(format!(
-                "expected 32 bytes, got {}",
-                key_bytes.len()
-            )));
-        }
-
-        let mut seed = [0u8; 32];
-        seed.copy_from_slice(&key_bytes);
-        Ok(SigningKey::from_bytes(&seed))
+        parse_stored(&self.export(alias)?)
     }
 
     /// Get the default key alias
@@ -553,7 +512,7 @@ mod tests {
 
         // Generate a key
         let pubkey = keyring.generate("test").unwrap();
-        assert!(pubkey.to_string().starts_with("ed25519:"));
+        assert!(pubkey.to_string().starts_with("mldsa44:"));
 
         // List should show the key
         let keys = keyring.list();

@@ -10,7 +10,7 @@ sbo-core.workspace = true
 # DEV: temporary path dep (see sbo-core/Cargo.toml). REVERT to a pushed git rev
 # once browserid-ng main is pushed.
 browserid-core.workspace = true
-dnssec-prover = { version = "0.6.8", features = ["tokio"] }
+dnssec-prover = { workspace = true, features = ["tokio"] }
 reqwest = { version = "0.12", features = ["json", "cookies"] }
 serde.workspace = true
 serde_json.workspace = true

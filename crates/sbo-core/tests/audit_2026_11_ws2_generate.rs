@@ -40,7 +40,7 @@ fn base_message(key: &SigningKey) -> Message {
         id: Id::new("p1").unwrap(),
         object_type: ObjectType::Object,
         signing_key: key.public_key(),
-        signature: Signature([0u8; 64]),
+        signature: Signature::unsigned(),
         content_type: Some("application/json".into()),
         content_hash: Some(ContentHash::sha256(&payload)),
         payload: Some(payload),

@@ -15,7 +15,7 @@ fn test_sign_and_verify_message() {
         id: Id::new("hello").unwrap(),
         object_type: ObjectType::Object,
         signing_key: public_key.clone(),
-        signature: sbo_core::crypto::Signature([0u8; 64]),
+        signature: sbo_core::crypto::Signature::unsigned(),
         content_type: Some("application/json".to_string()),
         content_hash: Some(content_hash),
         payload: Some(payload.to_vec()),
@@ -53,7 +53,7 @@ fn test_verify_fails_with_wrong_key() {
         id: Id::new("hello").unwrap(),
         object_type: ObjectType::Object,
         signing_key: wrong_key.public_key(), // Wrong key!
-        signature: sbo_core::crypto::Signature([0u8; 64]),
+        signature: sbo_core::crypto::Signature::unsigned(),
         content_type: Some("application/json".to_string()),
         content_hash: Some(content_hash),
         payload: Some(payload.to_vec()),

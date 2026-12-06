@@ -33,7 +33,7 @@ fn signed(key: &SigningKey, payload: &[u8]) -> Message {
         id: Id::new("obj").unwrap(),
         object_type: ObjectType::Object,
         signing_key: key.public_key(),
-        signature: Signature([0u8; 64]),
+        signature: Signature::unsigned(),
         content_type: Some("application/json".to_string()),
         content_hash: Some(ContentHash::sha256(payload)),
         payload: Some(payload.to_vec()),
@@ -273,7 +273,7 @@ fn signature_covers_every_modelled_header() {
     // and the received block verifies (it used to be dropped at parse and the
     // message rejected; changed by sbo-zom8). Unsigned, it still rejects.
     let mut with_origin = msg.clone();
-    with_origin.signature = Signature([0u8; 64]);
+    with_origin.signature = Signature::unsigned();
     let mut content = with_origin.canonical_signing_content();
     let marker = b"Public-Key: ";
     let at = content.windows(marker.len()).position(|w| w == marker).unwrap();
@@ -623,8 +623,8 @@ mod device {
     fn i17_envelope_key_must_equal_the_access_cert_key() {
         let now = NOW;
         let fx = fixture("d.example", "alice@d.example", "alice@d.example", vec!["alice@d.example".into()]);
-        let pk = fx.access.public_key().to_base64();
-        let other = KeyPair::generate().public_key().to_base64();
+        let pk = fx.access.public_key().to_typed();
+        let other = KeyPair::generate().public_key().to_typed();
         let fx2 = fixture("d.example", "alice@d.example", "alice@d.example", vec!["alice@d.example".into()]);
         assert!(verify(fx, &pk, AUD, now, (now - 10, now + 10), &TrustAnchors::default()).is_ok());
         assert!(matches!(verify(fx2, &other, AUD, now, (now - 10, now + 10), &TrustAnchors::default()), Err(AttributionError::KeyMismatch)));
@@ -635,11 +635,11 @@ mod device {
         let now = NOW;
         // Issuer `broker.example` vouches for `alice@other.example`.
         let fx = fixture("broker.example", "alice@other.example", "alice@other.example", vec!["alice@other.example".into()]);
-        let pk = fx.access.public_key().to_base64();
+        let pk = fx.access.public_key().to_typed();
         let r = verify(fx, &pk, AUD, now, (now - 10, now + 10), &TrustAnchors::default());
         assert!(matches!(r, Err(AttributionError::IssuerNotAuthorized { .. })), "{r:?}");
         let fx = fixture("broker.example", "alice@other.example", "alice@other.example", vec!["alice@other.example".into()]);
-        let pk = fx.access.public_key().to_base64();
+        let pk = fx.access.public_key().to_typed();
         assert!(verify(fx, &pk, AUD, now, (now - 10, now + 10), &TrustAnchors::with_brokers(vec!["broker.example".into()])).is_ok());
     }
 
@@ -647,7 +647,7 @@ mod device {
     fn i16_inclusion_time_outside_the_dnssec_window_rejects() {
         let now = NOW;
         let fx = fixture("d.example", "alice@d.example", "alice@d.example", vec!["alice@d.example".into()]);
-        let pk = fx.access.public_key().to_base64();
+        let pk = fx.access.public_key().to_typed();
         let r = verify(fx, &pk, AUD, now, (now + 100, now + 200), &TrustAnchors::default());
         assert!(matches!(r, Err(AttributionError::EvidenceWindowMismatch { .. })), "{r:?}");
     }
@@ -656,7 +656,7 @@ mod device {
     fn i18_wrong_audience_rejects() {
         let now = NOW;
         let fx = fixture("d.example", "alice@d.example", "alice@d.example", vec!["alice@d.example".into()]);
-        let pk = fx.access.public_key().to_base64();
+        let pk = fx.access.public_key().to_typed();
         let r = verify(fx, &pk, "sbo+raw://avail:turing:507/", now, (now - 10, now + 10), &TrustAnchors::default());
         assert!(matches!(r, Err(AttributionError::DevicePresentation(_))), "{r:?}");
     }
@@ -669,7 +669,7 @@ mod device {
     fn subaddressed_grantor_is_covered_by_the_base_config_cert() {
         let now = NOW;
         let fx = fixture("d.example", "bot@d.example", "alice+bot@d.example", vec!["alice@d.example".into()]);
-        let pk = fx.access.public_key().to_base64();
+        let pk = fx.access.public_key().to_typed();
         let a = verify(fx, &pk, AUD, now, (now - 10, now + 10), &TrustAnchors::default()).unwrap();
         assert_eq!(a.grantor, "alice+bot@d.example");
         assert_eq!(a.email, "bot@d.example", "the grantee authors by default");
@@ -701,7 +701,7 @@ mod device {
         let assertion: Assertion = fixed_clock::assertion_at(AUD, NOW, Duration::days(1).num_seconds(), &access);
         let pres = AccessPresentation { access_cert, assertion, warrant, config_cert };
         let now = NOW;
-        let r = verify_device_attribution(&access.public_key().to_base64(), &pres.encode(), |_iss| None, AUD, now, None, &TrustAnchors::default());
+        let r = verify_device_attribution(&access.public_key().to_typed(), &pres.encode(), |_iss| None, AUD, now, None, &TrustAnchors::default());
         assert!(matches!(r, Err(AttributionError::MissingIssuerEvidence(_))), "{r:?}");
     }
 }

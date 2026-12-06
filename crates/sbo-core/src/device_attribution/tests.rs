@@ -80,7 +80,7 @@ fn device_attribution_roundtrip_ok() {
     let (inception, expiration) = (now - 3600, now + 3600);
 
     let attr = verify_device_attribution_with_provider_key(
-        &access_key.public_key().to_base64(),
+        &access_key.public_key().to_typed(),
         pres,
         &idp.public_key(),
         inception,
@@ -93,7 +93,7 @@ fn device_attribution_roundtrip_ok() {
     .expect("valid bundle should attribute");
 
     assert_eq!(attr.email, EMAIL);
-    assert_eq!(attr.key, access_key.public_key().to_base64());
+    assert_eq!(attr.key, access_key.public_key().to_typed());
     assert_eq!(attr.holder.as_str(), "svc.sbo");
     assert_eq!(attr.scopes, vec!["dim:val".to_string()]);
     assert_eq!(attr.issuer, IDP_DOMAIN);
@@ -143,7 +143,7 @@ fn delegated_attribution_lands_on_grantee_by_default() {
     let (pres, idp, access_key) = delegated_fixture();
     let now = chrono::Utc::now().timestamp();
     let attr = verify_device_attribution_with_provider_key(
-        &access_key.public_key().to_base64(),
+        &access_key.public_key().to_typed(),
         pres,
         &idp.public_key(),
         now - 3600,
@@ -173,7 +173,7 @@ fn wrong_sbo_key_is_rejected() {
     let other = KeyPair::generate();
 
     let err = verify_device_attribution_with_provider_key(
-        &other.public_key().to_base64(), // not the access cert's key
+        &other.public_key().to_typed(), // not the access cert's key
         pres,
         &idp.public_key(),
         now - 3600,
@@ -195,7 +195,7 @@ fn rogue_provider_key_fails_signature() {
 
     // A provider key that did not sign the certs → presentation verify fails.
     let err = verify_device_attribution_with_provider_key(
-        &access_key.public_key().to_base64(),
+        &access_key.public_key().to_typed(),
         pres,
         &rogue.public_key(),
         now - 3600,
@@ -215,7 +215,7 @@ fn audience_mismatch_is_rejected() {
     let now = chrono::Utc::now().timestamp();
 
     let err = verify_device_attribution_with_provider_key(
-        &access_key.public_key().to_base64(),
+        &access_key.public_key().to_typed(),
         pres,
         &idp.public_key(),
         now - 3600,
@@ -235,7 +235,7 @@ fn inclusion_time_outside_dnssec_window_is_rejected() {
     let now = chrono::Utc::now().timestamp();
 
     let err = verify_device_attribution_with_provider_key(
-        &access_key.public_key().to_base64(),
+        &access_key.public_key().to_typed(),
         pres,
         &idp.public_key(),
         now + 3600, // window starts in the future
@@ -274,14 +274,17 @@ fn replay_judges_expiries_at_the_authoring_instant() {
         EMAIL, EMAIL, HolderMatcher::new("svc.sbo").unwrap(), AUDIENCE,
         vec![], Duration::days(90), &config_key, None,
     ).unwrap();
-    let stale_assertion = Assertion::create(AUDIENCE, Duration::hours(-1), &access_key).unwrap();
+    // The certs are issued now, so the authoring instant must be within the
+    // clock-skew allowance of now for them to count as issued by then.
+    let t = chrono::Utc::now().timestamp();
+    let stale_assertion = Assertion::create_at(AUDIENCE, None, t - 240, t - 60, &access_key).unwrap();
     let authored = stale_assertion.claims().exp - 60; // inside its life
     let pres = AccessPresentation { access_cert, assertion: stale_assertion, warrant, config_cert };
 
     let now = chrono::Utc::now().timestamp();
     let call = |authored_at: Option<i64>| {
         verify_device_attribution_with_provider_key(
-            &access_key.public_key().to_base64(),
+            &access_key.public_key().to_typed(),
             AccessPresentation::parse(&pres.encode()).unwrap(),
             &idp.public_key(),
             now - 7200,
@@ -293,7 +296,7 @@ fn replay_judges_expiries_at_the_authoring_instant() {
         )
     };
     // At the HLC-bounded authoring instant: attributes.
-    assert!(call(Some(authored)).is_ok());
+    call(Some(authored)).unwrap();
     // Without an authoring instant, expiries are judged at inclusion — the
     // assertion is dead there, so attribution fails (deterministically, not
     // because of anyone's wall clock).
@@ -304,7 +307,7 @@ fn attr_for(scopes: Vec<String>) -> Result<DeviceAttribution, AttributionError> 
     let (pres, idp, access_key) = delegated_fixture_with(scopes);
     let now = chrono::Utc::now().timestamp();
     verify_device_attribution_with_provider_key(
-        &access_key.public_key().to_base64(),
+        &access_key.public_key().to_typed(),
         pres,
         &idp.public_key(),
         now - 3600,

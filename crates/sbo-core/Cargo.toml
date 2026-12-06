@@ -21,9 +21,13 @@ base64 = "0.22"
 dirs = "5"
 hickory-resolver = "0.24"
 browserid-core.workspace = true
-dnssec-prover = "0.6.8"
-# Test-only synthetic DNSSEC zone signer (ECDSA P-256), feature `dnssec-fixtures`.
-ring = { version = "0.17", optional = true }
+dnssec-prover.workspace = true
+ml-dsa = "0.1.2"
+
+# RSA-PSS verification (wire v0.6) and the test DNSSEC zone signer. Not built
+# for wasm32, where sbo-wasm includes the crypto module without it.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ring = "0.17"
 
 [dev-dependencies]
 # Enable the offline DNSSEC fixture builder for this crate's own tests.
@@ -43,4 +47,4 @@ storage = ["dep:rocksdb"]
 bls = ["sbo-crypto/bls"]
 # Offline DNSSEC fixtures (`crate::dnssec_fixture`): synthetic RFC 9102 chains
 # signed with a test P-256 zone key. Test-only; never enable in a release build.
-dnssec-fixtures = ["dep:ring"]
+dnssec-fixtures = []

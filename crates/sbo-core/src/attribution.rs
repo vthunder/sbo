@@ -35,13 +35,21 @@
 //! documents this). Offline coverage uses the synthetic chain builder in
 //! `crate::dnssec_fixture` (feature `dnssec-fixtures`).
 
-use browserid_core::{DnsRecord, PublicKey};
+use browserid_core::{DnsRecord, IssuerKeys, PublicKey};
 use dnssec_prover::rr::{DnsKey, Name, DS, RR};
 
 /// DNSKEY RR type (IANA).
 const DNSKEY_TYPE: u16 = 48;
 use dnssec_prover::ser::parse_rr_stream;
 use dnssec_prover::validation::{root_hints, verify_rr_stream_with_anchors, VerifiedRRStream};
+
+/// The browserid key for an on-chain `<identifier>:<hex>` key string: the
+/// same identifier and bytes. `None` if it is not a valid key.
+pub fn chain_key(chain: &str) -> Option<PublicKey> {
+    let k = crate::crypto::PublicKey::parse(chain).ok()?;
+    let alg = browserid_core::Algorithm::from_name(k.algorithm.name())?;
+    PublicKey::new(alg, &k.bytes).ok()
+}
 use thiserror::Error;
 
 /// One entry of the `/sys/trust/dns-root` (`dns-root.v1`) key history
@@ -101,15 +109,87 @@ pub struct TrustAnchors {
     /// the library's anchor set; a pinned history is the spec's a-priori trust
     /// and is used exclusively.
     pub root_keys: Option<Vec<RootKsk>>,
+    /// The pinned attester key history (`/sys/trust/attester`, `attester.v1`:
+    /// the same shape as the root history, DNSKEYs of the attester's zone at
+    /// the root name). `None` or an empty history pins no attester, and then
+    /// no attester evidence validates.
+    pub attester_keys: Option<Vec<RootKsk>>,
+    /// The DNSSEC algorithm bar history (`/sys/trust/dnssec-bar`,
+    /// `dnssec-bar.v1`). `None` means no real chain qualifies.
+    pub bar: Option<Vec<BarEntry>>,
     /// The set of authorized broker provider domains (`/sys/trust/brokers`).
     pub brokers: Vec<String>,
+}
+
+/// One entry of the `/sys/trust/dnssec-bar` history: from `valid_from`, a
+/// real DNSSEC chain is accepted only if every DNSKEY, DS and RRSIG in it
+/// uses one of `algorithms`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BarEntry {
+    /// DNSSEC algorithm numbers (IANA).
+    pub algorithms: Vec<u8>,
+    /// When this entry comes into force (UNIX seconds).
+    pub valid_from: i64,
 }
 
 impl TrustAnchors {
     /// Construct trust anchors from a broker list with no pinned root (library
     /// IANA anchors).
     pub fn with_brokers(brokers: Vec<String>) -> Self {
-        Self { root_keys: None, brokers }
+        Self { brokers, ..Self::default() }
+    }
+
+    /// Pin an attester key history (the parsed `attester.v1` payload).
+    pub fn with_attester(mut self, keys: Vec<RootKsk>) -> Self {
+        self.attester_keys = Some(keys);
+        self
+    }
+
+    /// Pin a bar history (the parsed `dnssec-bar.v1` payload).
+    pub fn with_bar(mut self, history: Vec<BarEntry>) -> Self {
+        self.bar = Some(history);
+        self
+    }
+
+    /// Parse an `attester.v1` payload. Same shape as `dns-root.v1`.
+    pub fn parse_attester(payload: &[u8]) -> Result<Vec<RootKsk>, String> {
+        Self::parse_dns_root(payload)
+    }
+
+    /// Parse a `dnssec-bar.v1` payload: `{"history":[{algorithms, valid_from}, …]}`.
+    pub fn parse_bar(payload: &[u8]) -> Result<Vec<BarEntry>, String> {
+        #[derive(serde::Deserialize)]
+        struct BarV1 {
+            history: Vec<BarEntry>,
+        }
+        serde_json::from_slice::<BarV1>(payload).map(|d| d.history).map_err(|e| e.to_string())
+    }
+
+    /// The attester DS anchors in force at `at` (all keys without a
+    /// `valid_until` when the time is unknown). Empty when none is pinned.
+    pub fn attester_anchors_at(&self, at: Option<i64>) -> Vec<DS> {
+        self.attester_keys
+            .iter()
+            .flatten()
+            .filter(|k| match at {
+                Some(t) => k.active_at(t),
+                None => k.valid_until.is_none(),
+            })
+            .filter_map(RootKsk::to_ds)
+            .collect()
+    }
+
+    /// The bar in force at `at`: the entry with the latest `valid_from` at or
+    /// before it (the latest entry when the time is unknown). Empty when no
+    /// bar is pinned or none is in force yet: no real chain qualifies.
+    pub fn bar_at(&self, at: Option<i64>) -> Vec<u8> {
+        self.bar
+            .iter()
+            .flatten()
+            .filter(|e| at.is_none_or(|t| e.valid_from <= t))
+            .max_by_key(|e| e.valid_from)
+            .map(|e| e.algorithms.clone())
+            .unwrap_or_default()
     }
 
     /// Pin a root KSK history (the parsed `dns-root.v1` payload).
@@ -252,70 +332,251 @@ pub enum AttributionError {
     /// inclusion time, so no chain can validate (fail closed).
     #[error("no pinned DNS root key is active at inclusion time {0}")]
     NoActiveRootAnchor(i64),
+    /// A real DNSSEC chain uses an algorithm outside the bar in force.
+    #[error("DNSSEC chain is below the algorithm bar (algorithm {0})")]
+    BelowBar(u8),
+    /// Attester evidence was offered but no attester key is pinned or active.
+    #[error("no pinned attester key is active at inclusion time {0}")]
+    NoActiveAttesterAnchor(i64),
+    /// The evidence's `keys` are not a valid issuer key set, or one of them
+    /// is not vouched for by the proven record.
+    #[error("evidence keys rejected: {0}")]
+    BadEvidenceKeys(String),
+    /// Attester evidence for a domain whose `/sys/dnssec` slot holds a live
+    /// real proof (the latch).
+    #[error("attester evidence refused: a real DNSSEC proof for the domain is live until {0}")]
+    Latched(i64),
     /// A `/sys/dnssec/<domain>` refresh would roll the incumbent proof back
     /// (older RRSIG expiration or an older DNSKEY set), Q16 (a).
     #[error("DNSSEC refresh rollback: {0}")]
     RefreshRollback(String),
 }
 
-/// Parse and validate an RFC 9102 chain against `anchors` as of `at`.
-fn verify_evidence<'a>(
-    rrs: &'a [RR],
-    anchors: &TrustAnchors,
-    at: Option<i64>,
-) -> Result<VerifiedRRStream<'a>, AttributionError> {
-    let ds = anchors.root_anchors_at(at);
-    if ds.is_empty() {
-        return Err(AttributionError::NoActiveRootAnchor(at.unwrap_or(0)));
-    }
-    verify_rr_stream_with_anchors(rrs, &ds).map_err(|e| AttributionError::EvidenceInvalid(format!("{:?}", e)))
+/// Which trust anchor a piece of evidence is validated against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum EvidenceAnchor {
+    /// The real DNS root, subject to the bar.
+    #[serde(rename = "dns-root")]
+    DnsRoot,
+    /// The attester's zone.
+    #[serde(rename = "attester")]
+    Attester,
 }
 
-/// Validate the RFC 9102 proof offline and extract the provider Ed25519 key
-/// (from `_browserid.<iss>`) together with the proof's RRSig validity window
-/// `(inception, expiration)` in UNIX seconds.
+/// A `dnssec.v2` payload: inline `Auth-Evidence` and `/sys/dnssec/<domain>`
+/// objects carry exactly this JSON.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Evidence {
+    /// The anchor the chain validates against.
+    pub anchor: EvidenceAnchor,
+    /// The RFC 9102 validation chain, base64url (unpadded) of DNS wire format.
+    pub chain: String,
+    /// The issuer's typed keys, one to four.
+    pub keys: Vec<PublicKey>,
+}
+
+impl Evidence {
+    /// Build a payload from a wire-format chain and the issuer's keys.
+    pub fn new(anchor: EvidenceAnchor, chain: &[u8], keys: Vec<PublicKey>) -> Self {
+        use base64::Engine as _;
+        Self { anchor, chain: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(chain), keys }
+    }
+
+    /// Parse a `dnssec.v2` payload.
+    pub fn parse(payload: &[u8]) -> Result<Self, AttributionError> {
+        serde_json::from_slice(payload).map_err(|_| AttributionError::EvidenceParse)
+    }
+
+    /// The payload bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("evidence serializes")
+    }
+
+    /// The chain in DNS wire format.
+    pub fn chain_bytes(&self) -> Result<Vec<u8>, AttributionError> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&self.chain).map_err(|_| AttributionError::EvidenceParse)
+    }
+}
+
+/// An issuer proven by evidence: its keys and what the proof covers.
+#[derive(Debug, Clone)]
+pub struct ProvenIssuer {
+    /// The issuer's keys: the evidence's `keys`, each vouched for by the record.
+    pub keys: IssuerKeys,
+    /// The proven `_browserid` record.
+    pub record: DnsRecord,
+    /// The anchor the chain validated against.
+    pub anchor: EvidenceAnchor,
+    /// Proof-wide RRSIG window start (latest inception across the chain).
+    pub inception: i64,
+    /// Proof-wide RRSIG window end (earliest expiration across the chain).
+    pub expiration: i64,
+}
+
+/// DNS TXT RR type (IANA).
+const TXT_TYPE: u16 = 16;
+
+fn record_name(domain: &str) -> Result<(String, Name), AttributionError> {
+    // Names in dnssec-prover are FQDNs with a trailing dot.
+    let target = format!("_browserid.{}.", domain.trim_end_matches('.'));
+    let name: Name = target.clone().try_into().map_err(|_| AttributionError::MissingProviderRecord(domain.to_string()))?;
+    Ok((target, name))
+}
+
+/// Validate a `dnssec.v2` payload for `iss` at inclusion time `at`
+/// (Authorization Spec, DNSSEC Evidence, conditions 1, 2, 4 and 5):
+///
+/// 1. the chain validates for `_browserid.<iss>` TXT against the named
+///    anchor's keys in force at `at`;
+/// 2. for `dns-root`, every DNSKEY, DS and RRSIG in the chain uses an
+///    algorithm in the bar in force at `at`;
+/// 4. the TXT RRset holds exactly one `v=browserid2` record;
+/// 5. every entry of `keys` is an `mldsa44` key whose hash is in that record.
+///
+/// The RRSIG window is returned, not checked: callers hold the inclusion
+/// time against it. Condition 3 (the latch) needs repository state; see
+/// [`check_not_latched`].
+pub fn verify_issuer_evidence(
+    payload: &[u8],
+    iss: &str,
+    anchors: &TrustAnchors,
+    at: Option<i64>,
+) -> Result<ProvenIssuer, AttributionError> {
+    let evidence = Evidence::parse(payload)?;
+    let chain = evidence.chain_bytes()?;
+    let rrs: Vec<RR> = parse_rr_stream(&chain).map_err(|_| AttributionError::EvidenceParse)?;
+
+    let ds = match evidence.anchor {
+        EvidenceAnchor::DnsRoot => {
+            let ds = anchors.root_anchors_at(at);
+            if ds.is_empty() {
+                return Err(AttributionError::NoActiveRootAnchor(at.unwrap_or(0)));
+            }
+            ds
+        }
+        EvidenceAnchor::Attester => {
+            let ds = anchors.attester_anchors_at(at);
+            if ds.is_empty() {
+                return Err(AttributionError::NoActiveAttesterAnchor(at.unwrap_or(0)));
+            }
+            ds
+        }
+    };
+    let verified: VerifiedRRStream =
+        verify_rr_stream_with_anchors(&rrs, &ds).map_err(|e| AttributionError::EvidenceInvalid(format!("{:?}", e)))?;
+
+    if evidence.anchor == EvidenceAnchor::DnsRoot {
+        // Every link, not only the ones validation happened to use.
+        let bar = anchors.bar_at(at);
+        let below = rrs.iter().find_map(|rr| match rr {
+            RR::RRSig(s) if !bar.contains(&s.alg) => Some(s.alg),
+            RR::DnsKey(k) if !bar.contains(&k.alg) => Some(k.alg),
+            RR::DS(d) if !bar.contains(&d.alg) => Some(d.alg),
+            _ => None,
+        });
+        if let Some(alg) = below {
+            return Err(AttributionError::BelowBar(alg));
+        }
+    }
+
+    let (_, name) = record_name(iss)?;
+    let txts: Vec<String> = verified
+        .resolve_name(&name)
+        .into_iter()
+        .filter_map(|rr| match rr {
+            RR::Txt(t) => Some(String::from_utf8_lossy(&t.data.as_vec()).into_owned()),
+            _ => None,
+        })
+        .collect();
+    let mut v2 = txts.iter().filter(|t| DnsRecord::is_v2(t));
+    let record = match (v2.next(), v2.next()) {
+        (Some(txt), None) => DnsRecord::parse(txt).map_err(|e| AttributionError::BadProviderRecord(e.to_string()))?,
+        (Some(_), Some(_)) => {
+            return Err(AttributionError::BadProviderRecord("more than one v=browserid2 record".into()))
+        }
+        (None, _) => return Err(AttributionError::MissingProviderRecord(iss.to_string())),
+    };
+
+    if let Some(k) = evidence.keys.iter().find(|k| !record.contains(k)) {
+        return Err(AttributionError::BadEvidenceKeys(format!("key {} is not in the proven record", k.key_id())));
+    }
+    let keys = IssuerKeys::new(evidence.keys).map_err(|e| AttributionError::BadEvidenceKeys(e.to_string()))?;
+
+    Ok(ProvenIssuer {
+        keys,
+        record,
+        anchor: evidence.anchor,
+        inception: verified.valid_from as i64,
+        expiration: verified.expires as i64,
+    })
+}
+
+/// The latch (condition 3): attester evidence for a domain is invalid at
+/// `at` while the domain's `/sys/dnssec` slot holds real-root evidence whose
+/// `_browserid` RRSIG has not expired. `occupant` is that slot's payload, if
+/// any. It is read, not re-validated: only validated evidence is ever stored.
+pub fn check_not_latched(
+    anchor: EvidenceAnchor,
+    occupant: Option<&[u8]>,
+    domain: &str,
+    at: i64,
+) -> Result<(), AttributionError> {
+    if anchor != EvidenceAnchor::Attester {
+        return Ok(());
+    }
+    match occupant.and_then(|p| latched_until(p, domain)) {
+        Some(until) if until >= at => Err(AttributionError::Latched(until)),
+        _ => Ok(()),
+    }
+}
+
+/// For stored real-root evidence, the expiration of the RRSIG over the
+/// `_browserid.<domain>` TXT RRset (the latest, if several sign it). `None`
+/// for attester evidence or a payload that does not parse.
+pub fn latched_until(occupant: &[u8], domain: &str) -> Option<i64> {
+    let evidence = Evidence::parse(occupant).ok()?;
+    if evidence.anchor != EvidenceAnchor::DnsRoot {
+        return None;
+    }
+    let chain = evidence.chain_bytes().ok()?;
+    let rrs: Vec<RR> = parse_rr_stream(&chain).ok()?;
+    let (target, _) = record_name(domain).ok()?;
+    record_rrsig_expiration(&rrs, &target)
+}
+
+fn record_rrsig_expiration(rrs: &[RR], target: &str) -> Option<i64> {
+    rrs.iter()
+        .filter_map(|rr| match rr {
+            RR::RRSig(sig) if sig.ty == TXT_TYPE && sig.name.as_str().eq_ignore_ascii_case(target) => {
+                Some(sig.expiration as i64)
+            }
+            _ => None,
+        })
+        .max()
+}
+
+/// Validate evidence offline and return the issuer's keys together with the
+/// proof's RRSig validity window `(inception, expiration)` in UNIX seconds.
+/// With default anchors nothing validates: a bar or an attester must be pinned.
 pub fn extract_provider_key(
     auth_evidence: &[u8],
     iss: &str,
-) -> Result<(PublicKey, i64, i64), AttributionError> {
+) -> Result<(IssuerKeys, i64, i64), AttributionError> {
     extract_provider_key_with_anchors(auth_evidence, iss, &TrustAnchors::default(), None)
 }
 
-/// [`extract_provider_key`] against the pinned root anchors in `anchors`,
+/// [`extract_provider_key`] against the pinned anchors in `anchors`,
 /// selected as of inclusion time `at` (audit 2026-11 D6).
 pub fn extract_provider_key_with_anchors(
     auth_evidence: &[u8],
     iss: &str,
     anchors: &TrustAnchors,
     at: Option<i64>,
-) -> Result<(PublicKey, i64, i64), AttributionError> {
-    let rrs: Vec<RR> =
-        parse_rr_stream(auth_evidence).map_err(|_| AttributionError::EvidenceParse)?;
-
-    let verified = verify_evidence(&rrs, anchors, at)?;
-
-    // Names in dnssec-prover are FQDNs with a trailing dot.
-    let target = format!("_browserid.{}.", iss);
-    let name: Name = target
-        .clone()
-        .try_into()
-        .map_err(|_| AttributionError::MissingProviderRecord(iss.to_string()))?;
-
-    let records = verified.resolve_name(&name);
-    let txt = records
-        .iter()
-        .find_map(|rr| match rr {
-            RR::Txt(txt) => Some(txt),
-            _ => None,
-        })
-        .ok_or_else(|| AttributionError::MissingProviderRecord(iss.to_string()))?;
-
-    let txt_str = String::from_utf8(txt.data.as_vec())
-        .map_err(|e| AttributionError::BadProviderRecord(e.to_string()))?;
-    let record = DnsRecord::parse(&txt_str)
-        .map_err(|e| AttributionError::BadProviderRecord(e.to_string()))?;
-
-    Ok((record.public_key, verified.valid_from as i64, verified.expires as i64))
+) -> Result<(IssuerKeys, i64, i64), AttributionError> {
+    let p = verify_issuer_evidence(auth_evidence, iss, anchors, at)?;
+    Ok((p.keys, p.inception, p.expiration))
 }
 
 /// Validate an RFC 9102 DNSSEC proof offline against the pinned IANA root and
@@ -351,6 +612,10 @@ pub fn verify_dnssec_proof_for_domain_with_anchors(
 /// DNSKEY set (the inception of the RRSIG that signs it, and its key tags).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofFreshness {
+    /// The anchor the proof validates against.
+    pub anchor: EvidenceAnchor,
+    /// Expiration of the RRSIG over the `_browserid` TXT RRset.
+    pub record_expiration: i64,
     /// Proof-wide RRSIG window start (latest inception across the chain).
     pub inception: i64,
     /// Proof-wide RRSIG window end (earliest expiration across the chain).
@@ -371,14 +636,10 @@ pub fn dnssec_proof_freshness(
     anchors: &TrustAnchors,
     at: Option<i64>,
 ) -> Result<ProofFreshness, AttributionError> {
-    let rrs: Vec<RR> = parse_rr_stream(proof).map_err(|_| AttributionError::EvidenceParse)?;
-    let verified = verify_evidence(&rrs, anchors, at)?;
-    // The provider record must be present (same binding as the proof check).
-    let target = format!("_browserid.{}.", domain);
-    let name: Name = target.try_into().map_err(|_| AttributionError::MissingProviderRecord(domain.to_string()))?;
-    if !verified.resolve_name(&name).iter().any(|rr| matches!(rr, RR::Txt(_))) {
-        return Err(AttributionError::MissingProviderRecord(domain.to_string()));
-    }
+    let proven = verify_issuer_evidence(proof, domain, anchors, at)?;
+    let chain = Evidence::parse(proof)?.chain_bytes()?;
+    let rrs: Vec<RR> = parse_rr_stream(&chain).map_err(|_| AttributionError::EvidenceParse)?;
+    let (target, _) = record_name(domain)?;
     let zone = format!("{}.", domain.trim_end_matches('.'));
     let dnskey_inception = rrs
         .iter()
@@ -398,36 +659,66 @@ pub fn dnssec_proof_freshness(
     key_tags.sort_unstable();
     key_tags.dedup();
     Ok(ProofFreshness {
-        inception: verified.valid_from as i64,
-        expiration: verified.expires as i64,
+        anchor: proven.anchor,
+        record_expiration: record_rrsig_expiration(&rrs, &target).unwrap_or(proven.expiration),
+        inception: proven.inception,
+        expiration: proven.expiration,
         dnskey_inception,
         key_tags,
     })
 }
 
-/// Monotonic refresh rule for `/sys/dnssec/<domain>` (Q16 (a)): a replacement
-/// proof must not lower the incumbent's RRSIG expiration, and must carry the
-/// same or a newer DNSKEY set (DNSKEY-RRSIG inception not older than the
-/// incumbent's). Equal values are allowed (an idempotent re-post is harmless).
-pub fn check_dnssec_refresh_monotonic(new: &ProofFreshness, incumbent: &ProofFreshness) -> Result<(), AttributionError> {
-    if new.expiration < incumbent.expiration {
-        return Err(AttributionError::RefreshRollback(format!(
-            "RRSIG expiration {} is older than the incumbent's {}",
-            new.expiration, incumbent.expiration
-        )));
+/// Freshness rule for a write to an occupied `/sys/dnssec/<domain>`
+/// (Attribution Spec, Monotonic freshness), at inclusion time `at`:
+///
+/// | Occupant | New | Condition |
+/// |---|---|---|
+/// | `dns-root` | `dns-root` | RRSIG expiration not lower, DNSKEY set not older |
+/// | `attester` | `dns-root` | none |
+/// | `attester` | `attester` | RRSIG expiration not lower |
+/// | `dns-root` | `attester` | the occupant's `_browserid` RRSIG expired before `at` |
+///
+/// Equal values are allowed (an idempotent re-post is harmless).
+pub fn check_dnssec_refresh_monotonic(
+    new: &ProofFreshness,
+    incumbent: &ProofFreshness,
+    at: i64,
+) -> Result<(), AttributionError> {
+    use EvidenceAnchor::{Attester, DnsRoot};
+    let not_lower = || {
+        if new.expiration < incumbent.expiration {
+            return Err(AttributionError::RefreshRollback(format!(
+                "RRSIG expiration {} is older than the incumbent's {}",
+                new.expiration, incumbent.expiration
+            )));
+        }
+        Ok(())
+    };
+    match (incumbent.anchor, new.anchor) {
+        (Attester, DnsRoot) => Ok(()),
+        (Attester, Attester) => not_lower(),
+        (DnsRoot, Attester) => {
+            if incumbent.record_expiration >= at {
+                return Err(AttributionError::Latched(incumbent.record_expiration));
+            }
+            Ok(())
+        }
+        (DnsRoot, DnsRoot) => {
+            not_lower()?;
+            if new.dnskey_inception < incumbent.dnskey_inception {
+                return Err(AttributionError::RefreshRollback(format!(
+                    "DNSKEY set signed at {} is older than the incumbent's {} (keys {:?} vs {:?})",
+                    new.dnskey_inception, incumbent.dnskey_inception, new.key_tags, incumbent.key_tags
+                )));
+            }
+            Ok(())
+        }
     }
-    if new.dnskey_inception < incumbent.dnskey_inception {
-        return Err(AttributionError::RefreshRollback(format!(
-            "DNSKEY set signed at {} is older than the incumbent's {} (keys {:?} vs {:?})",
-            new.dnskey_inception, incumbent.dnskey_inception, new.key_tags, incumbent.key_tags
-        )));
-    }
-    Ok(())
 }
 
 /// Verify a **self-certifying `domain.v1`** (Identity Spec §Domain Objects,
 /// Validation Rule 4): the domain object's key is proven to control the DNS zone
-/// `<domain>` by a `dnssec.v1` evidence chain, at the object's inclusion time.
+/// `<domain>` by `dnssec.v2` evidence, at the object's inclusion time.
 ///
 /// Checks, in order:
 /// 1. the DNSSEC chain validates to the pinned root and yields the `_browserid.<domain>`
@@ -436,8 +727,8 @@ pub fn check_dnssec_refresh_monotonic(new: &ProofFreshness, incumbent: &ProofFre
 ///    clock — not wall-clock "now" — so a genesis-pinned root stays verifiable
 ///    forever against the fixed genesis instant, and RRSig wall-clock expiry is
 ///    irrelevant);
-/// 3. the provider key **equals** `domain_public_key` (the key in the `domain.v1`
-///    JWT), accepting either the `ed25519:<hex>` or base64url form.
+/// 3. `domain_public_key` (the key in the `domain.v1` JWT, `mldsa44:<hex>`) has
+///    its key hash in the proven record.
 ///
 /// This is point-in-time certification: it attests control at `inclusion_time`.
 /// Post-genesis lapse/transfer/rotation is out of scope (Identity Spec).
@@ -458,9 +749,8 @@ pub fn verify_domain_self_cert_with_anchors(
     inclusion_time: i64,
     anchors: &TrustAnchors,
 ) -> Result<(), AttributionError> {
-    let (provider_key, inception, expiration) =
-        extract_provider_key_with_anchors(evidence, domain, anchors, Some(inclusion_time))?;
-    check_domain_binding(domain_public_key, &provider_key, inception, expiration, inclusion_time)
+    let p = verify_issuer_evidence(evidence, domain, anchors, Some(inclusion_time))?;
+    check_domain_binding(domain_public_key, &p.record, p.inception, p.expiration, inclusion_time)
 }
 
 /// The window + key-equality half of [`verify_domain_self_cert`], separated so it
@@ -468,7 +758,7 @@ pub fn verify_domain_self_cert_with_anchors(
 /// DNSSEC — mirrors [`verify_attribution_with_provider_key`]).
 pub fn check_domain_binding(
     domain_public_key: &str,
-    provider_key: &PublicKey,
+    record: &DnsRecord,
     inception: i64,
     expiration: i64,
     inclusion_time: i64,
@@ -481,10 +771,10 @@ pub fn check_domain_binding(
         });
     }
 
-    // The domain object refers to keys as `ed25519:<hex>`; the DNSSEC record
-    // yields a browserid `PublicKey`. Compare by value, accepting either encoding.
-    let provider_key_sbo = format!("ed25519:{}", hex::encode(provider_key.as_bytes()));
-    if domain_public_key != provider_key_sbo && domain_public_key != provider_key.to_base64() {
+    // The domain object's key is `<identifier>:<hex>`. It is an issuer key,
+    // so it must be `mldsa44`, and its key hash must be in the proven record.
+    let key = chain_key(domain_public_key).ok_or(AttributionError::KeyMismatch)?;
+    if !key.algorithm().allowed_for_issuer() || !record.contains(&key) {
         return Err(AttributionError::KeyMismatch);
     }
 
@@ -503,6 +793,10 @@ mod tests {
         (now - 3600, now + 3600)
     }
 
+    fn record_of(key: &PublicKey) -> DnsRecord {
+        DnsRecord::parse(&DnsRecord::format(std::slice::from_ref(key), None)).unwrap()
+    }
+
     // --- Domain self-certification (check_domain_binding) --------------------
     // The DNSSEC extraction is exercised by the attribution tests above; these
     // cover the window + key-equality half, offline with a generated key.
@@ -513,11 +807,11 @@ mod tests {
         let pk = provider.public_key();
         let (inception, expiration) = window();
         let now = Utc::now().timestamp();
-        // Domain object key in `ed25519:<hex>` form.
-        let dom_key = format!("ed25519:{}", hex::encode(pk.as_bytes()));
-        check_domain_binding(&dom_key, &pk, inception, expiration, now).unwrap();
-        // …and the base64url form is accepted too.
-        check_domain_binding(&pk.to_base64(), &pk, inception, expiration, now).unwrap();
+        // Domain object key in `mldsa44:<hex>` form; the record holds its hash.
+        let dom_key = pk.to_chain();
+        check_domain_binding(&dom_key, &record_of(&pk), inception, expiration, now).unwrap();
+        // The base64url spelling is not an on-chain key.
+        assert!(check_domain_binding(&pk.to_typed(), &record_of(&pk), inception, expiration, now).is_err());
     }
 
     #[test]
@@ -526,9 +820,9 @@ mod tests {
         let other = KeyPair::generate();
         let (inception, expiration) = window();
         let now = Utc::now().timestamp();
-        let wrong = format!("ed25519:{}", hex::encode(other.public_key().as_bytes()));
+        let wrong = other.public_key().to_chain();
         assert!(matches!(
-            check_domain_binding(&wrong, &provider.public_key(), inception, expiration, now),
+            check_domain_binding(&wrong, &record_of(&provider.public_key()), inception, expiration, now),
             Err(AttributionError::KeyMismatch)
         ));
     }
@@ -538,14 +832,14 @@ mod tests {
         let provider = KeyPair::generate();
         let pk = provider.public_key();
         let (inception, expiration) = window();
-        let dom_key = format!("ed25519:{}", hex::encode(pk.as_bytes()));
+        let dom_key = pk.to_chain();
         // Before inception and after expiration both fail.
         assert!(matches!(
-            check_domain_binding(&dom_key, &pk, inception, expiration, inception - 1),
+            check_domain_binding(&dom_key, &record_of(&pk), inception, expiration, inception - 1),
             Err(AttributionError::EvidenceWindowMismatch { .. })
         ));
         assert!(matches!(
-            check_domain_binding(&dom_key, &pk, inception, expiration, expiration + 1),
+            check_domain_binding(&dom_key, &record_of(&pk), inception, expiration, expiration + 1),
             Err(AttributionError::EvidenceWindowMismatch { .. })
         ));
     }

@@ -135,7 +135,7 @@ fn d6_domain_self_cert_uses_pinned_root() {
     let root = SyntheticRoot::generate();
     let provider = browserid_core::KeyPair::generate();
     let chain = root.browserid_chain("example.test", &browserid_txt(&provider.public_key()), T0, T2);
-    let domain_key = provider.public_key().to_base64();
+    let domain_key = provider.public_key().to_typed();
     verify_domain_self_cert_with_anchors(&domain_key, &chain, "example.test", T1, &pinned(&root)).unwrap();
     assert!(verify_domain_self_cert_with_anchors(&domain_key, &chain, "example.test", T1, &TrustAnchors::default()).is_err());
     // Window is still enforced at the inclusion time.

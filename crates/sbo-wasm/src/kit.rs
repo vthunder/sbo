@@ -123,7 +123,7 @@ pub fn build_message(spec: &EnvelopeSpec) -> Result<Message, KitError> {
         id,
         object_type: ObjectType::Object,
         signing_key: public_key,
-        signature: Signature([0u8; 64]),
+        signature: Signature::unsigned(),
         content_type: Some(content_type),
         content_hash: Some(content_hash),
         payload: Some(spec.payload.clone()),

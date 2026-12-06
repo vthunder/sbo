@@ -234,11 +234,11 @@ fn validate_mode_b(
     if dom.signing_key != domain_key {
         return Err(invalid(1, &domain_what, "Public-Key header does not match the JWT public_key"));
     }
-    let (provider_key, inception, expiration) =
-        crate::attribution::extract_provider_key_with_anchors(evidence, domain, anchors, at)
-            .map_err(|e| invalid(0, &dnssec_what, format!("DNSSEC evidence: {e}")))?;
+    let proven = crate::attribution::verify_issuer_evidence(evidence, domain, anchors, at)
+        .map_err(|e| invalid(0, &dnssec_what, format!("DNSSEC evidence: {e}")))?;
+    let (inception, expiration) = (proven.inception, proven.expiration);
     let window_at = at.unwrap_or(inception);
-    crate::attribution::check_domain_binding(&dclaims.public_key, &provider_key, inception, expiration, window_at)
+    crate::attribution::check_domain_binding(&dclaims.public_key, &proven.record, inception, expiration, window_at)
         .map_err(|e| invalid(1, &domain_what, format!("self-certification: {e}")))?;
 
     // 3. /sys/names/sys: identity.v1 with iss "domain:<domain>", signed by the
@@ -318,7 +318,7 @@ mod tests {
             id: Id::new("a").unwrap(),
             object_type: ObjectType::Object,
             signing_key: key.public_key(),
-            signature: Signature([0u8; 64]),
+            signature: Signature::unsigned(),
             content_type: Some("text/plain".to_string()),
             content_hash: Some(ContentHash::sha256(b"hi")),
             payload: Some(b"hi".to_vec()),
@@ -388,7 +388,7 @@ mod tests {
         let domain = "example.test";
         let (t0, t1, t2) = (1_700_000_000i64, 1_700_100_000i64, 1_700_200_000i64);
         let chain = root.browserid_chain(domain, &browserid_txt_for_sbo_key(&domain_key.public_key()), t0, t2);
-        let anchors = TrustAnchors::with_brokers(Vec::new()).with_dns_root(vec![root.root_ksk(0, None)]);
+        let anchors = root.anchors();
 
         let mut msgs = wire::parse_batch(&crate::presets::set_dnssec(&sys_key, domain, &chain)).unwrap();
         msgs.extend(wire::parse_batch(&crate::presets::genesis_with_domain(&domain_key, &sys_key, domain)).unwrap());

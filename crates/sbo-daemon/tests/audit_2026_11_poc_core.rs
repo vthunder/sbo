@@ -38,7 +38,7 @@ fn signed(key: &SigningKey, path: &str, id: &str, schema: Option<&str>, payload:
         id: Id::new(id).unwrap(),
         object_type: ObjectType::Object,
         signing_key: key.public_key(),
-        signature: Signature([0u8; 64]),
+        signature: Signature::unsigned(),
         content_type: Some("application/json".to_string()),
         content_hash: Some(ContentHash::sha256(payload)),
         payload: Some(payload.to_vec()),

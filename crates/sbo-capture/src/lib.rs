@@ -248,8 +248,8 @@ impl BrokerClient {
             .json(&DeviceIssueRequest {
                 csrf,
                 email,
-                device_pubkey: device_pub.to_base64(),
-                config_pubkey: config_pub.to_base64(),
+                device_pubkey: device_pub.to_typed(),
+                config_pubkey: config_pub.to_typed(),
             })
             .send()
             .await?
@@ -451,14 +451,14 @@ mod tests {
         let body = serde_json::to_value(DeviceIssueRequest {
             csrf: "tok",
             email: "a@b.com",
-            device_pubkey: dev.public_key().to_base64(),
-            config_pubkey: cfg.public_key().to_base64(),
+            device_pubkey: dev.public_key().to_typed(),
+            config_pubkey: cfg.public_key().to_typed(),
         })
         .unwrap();
         assert_eq!(body["csrf"], "tok");
         assert_eq!(body["email"], "a@b.com");
-        assert_eq!(body["device_pubkey"], dev.public_key().to_base64());
-        assert_eq!(body["config_pubkey"], cfg.public_key().to_base64());
+        assert_eq!(body["device_pubkey"], dev.public_key().to_typed());
+        assert_eq!(body["config_pubkey"], cfg.public_key().to_typed());
     }
 
     #[test]
@@ -546,7 +546,7 @@ mod tests {
             sbo_core::attribution::TrustAnchors::with_brokers(vec![captured.issuer.clone()]);
 
         let attribution = sbo_core::device_attribution::verify_device_attribution(
-            &captured.access_key.public_key().to_base64(),
+            &captured.access_key.public_key().to_typed(),
             &captured.presentation,
             |_iss| Some(evidence.clone()),
             &audience,

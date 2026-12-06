@@ -41,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
         id: Id::new(&domain).expect("valid id"),
         object_type: ObjectType::Object,
         signing_key: key.public_key(),
-        signature: sbo_core::crypto::Signature([0u8; 64]),
+        signature: sbo_core::crypto::Signature::unsigned(),
         content_type: Some("application/octet-stream".to_string()),
         content_hash: Some(ContentHash::sha256(&proof)),
         payload: Some(proof.clone()),

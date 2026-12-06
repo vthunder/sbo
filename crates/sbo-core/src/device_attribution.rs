@@ -166,7 +166,7 @@ pub fn verify_device_attribution(
     // evidence: the grantee's issuer (the access cert) and — when a delegated
     // grant crosses issuers — the grantor's issuer (the config cert). Both proofs
     // are self-authenticating; anyone may post them on-chain ahead of the write.
-    let mut proven: Vec<(String, browserid_core::PublicKey, i64, i64)> = Vec::new();
+    let mut proven: Vec<(String, browserid_core::IssuerKeys, i64, i64)> = Vec::new();
     for iss in [ac_iss.as_str(), cc_iss.as_str()] {
         if proven.iter().any(|(i, ..)| i == iss) {
             continue;
@@ -210,7 +210,7 @@ pub fn verify_device_attribution_with_provider_key(
     anchors: &TrustAnchors,
 ) -> Result<DeviceAttribution, AttributionError> {
     let iss = pres.access_cert.claims().iss.clone();
-    let proven = vec![(iss, provider_key.clone(), inception, expiration)];
+    let proven = vec![(iss, browserid_core::IssuerKeys::from(provider_key.clone()), inception, expiration)];
     verify_device_attribution_with_provider_keys(
         public_key,
         pres,
@@ -230,7 +230,7 @@ pub fn verify_device_attribution_with_provider_key(
 pub fn verify_device_attribution_with_provider_keys(
     public_key: &str,
     pres: AccessPresentation,
-    proven: &[(String, browserid_core::PublicKey, i64, i64)],
+    proven: &[(String, browserid_core::IssuerKeys, i64, i64)],
     expected_audience: &str,
     inclusion_time: i64,
     authored_at: Option<i64>,
@@ -308,13 +308,13 @@ pub fn verify_device_attribution_with_provider_keys(
         })
         .map_err(|e| AttributionError::DevicePresentation(e.to_string()))?;
 
-    // SBO signing-key binding: the envelope signer key == the access cert key.
-    // SBO refers to keys as `ed25519:<hex>`; the access cert stores the key
-    // base64url. Accept either encoding so the daemon (which passes the sbo form)
-    // and base64 callers both verify. The canonical `key` we return is base64url.
-    let cert_key = ac.access_key.to_base64();
-    let cert_key_sbo = format!("ed25519:{}", hex::encode(ac.access_key.as_bytes()));
-    if public_key != cert_key && public_key != cert_key_sbo {
+    // SBO signing-key binding: the envelope's `Public-Key` and the access
+    // cert's key are the same key, identifier and bytes. `public_key` is the
+    // on-chain `<identifier>:<hex>` form (the browserid typed form is accepted
+    // from callers that hold it); the canonical `key` returned is the typed
+    // form.
+    let cert_key = ac.access_key.to_typed();
+    if public_key != ac.access_key.to_chain() && public_key != cert_key {
         return Err(AttributionError::KeyMismatch);
     }
 

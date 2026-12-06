@@ -150,7 +150,7 @@ fn checkpoint_wire(signer: &SigningKey, block: u64, root_hex: &str) -> String {
         id: Id::new(&format!("block-{block}")).unwrap(),
         object_type: ObjectType::Object,
         signing_key: signer.public_key(),
-        signature: Signature([0u8; 64]),
+        signature: Signature::unsigned(),
         content_type: Some("application/json".into()),
         content_hash: Some(ContentHash::sha256(&payload)),
         payload: Some(payload),

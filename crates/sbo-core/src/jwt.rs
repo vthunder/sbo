@@ -41,26 +41,15 @@ pub enum JwtError {
 
 pub type JwtResult<T> = Result<T, JwtError>;
 
-/// Supported JWT algorithms
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Algorithm {
-    /// Ed25519 (RFC 8037)
-    EdDSA,
-    // Future: BLS12-381
-}
-
-impl Algorithm {
-    fn as_str(&self) -> &'static str {
-        match self {
-            Algorithm::EdDSA => "EdDSA",
-        }
-    }
-
-    fn from_str(s: &str) -> JwtResult<Self> {
-        match s {
-            "EdDSA" => Ok(Algorithm::EdDSA),
-            other => Err(JwtError::UnsupportedAlgorithm(other.to_string())),
-        }
+/// The JWT `alg` values in use: those of the two signature algorithms.
+/// A token's `alg` never selects a key or an algorithm: a verifier is given
+/// the key and rejects a header that names anything but that key's `alg`.
+fn known_alg(s: &str) -> JwtResult<()> {
+    use crate::crypto::Algorithm::{MlDsa44, Rsa3072PssSha256};
+    if s == MlDsa44.jws_alg() || s == Rsa3072PssSha256.jws_alg() {
+        Ok(())
+    } else {
+        Err(JwtError::UnsupportedAlgorithm(s.chars().take(40).collect()))
     }
 }
 
@@ -81,9 +70,9 @@ struct JwtHeader {
 }
 
 impl JwtHeader {
-    fn new(alg: Algorithm, typ: &str) -> Self {
+    fn new(alg: crate::crypto::Algorithm, typ: &str) -> Self {
         Self {
-            alg: alg.as_str().to_string(),
+            alg: alg.jws_alg().to_string(),
             typ: typ.to_string(),
         }
     }
@@ -91,7 +80,7 @@ impl JwtHeader {
 
 /// Split a token into its three parts and check the header: `alg` must be a
 /// supported algorithm and `typ` must be the expected kind.
-fn split_and_check_header<'t>(token: &'t str, typ: &str) -> JwtResult<[&'t str; 3]> {
+fn split_and_check_header<'t>(token: &'t str, typ: &str, key: Option<&PublicKey>) -> JwtResult<[&'t str; 3]> {
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
         return Err(JwtError::InvalidFormat(format!(
@@ -101,7 +90,10 @@ fn split_and_check_header<'t>(token: &'t str, typ: &str) -> JwtResult<[&'t str; 
     }
     let header_bytes = URL_SAFE_NO_PAD.decode(parts[0])?;
     let header: JwtHeader = serde_json::from_slice(&header_bytes)?;
-    let _alg = Algorithm::from_str(&header.alg)?;
+    known_alg(&header.alg)?;
+    if key.is_some_and(|k| k.algorithm.jws_alg() != header.alg) {
+        return Err(JwtError::UnsupportedAlgorithm(format!("alg '{}' is not the signing key's", header.alg)));
+    }
     if header.typ != typ {
         return Err(JwtError::InvalidFormat(format!(
             "expected typ '{}', got '{}'",
@@ -203,7 +195,7 @@ pub struct Profile {
 
 /// Encode a JWT: base64url(header).base64url(payload).base64url(signature)
 fn encode_jwt<T: Serialize>(claims: &T, signing_key: &SigningKey, typ: &str) -> JwtResult<String> {
-    let header = JwtHeader::new(Algorithm::EdDSA, typ);
+    let header = JwtHeader::new(signing_key.public_key().algorithm, typ);
 
     // Encode header and payload
     let header_json = serde_json::to_vec(&header)?;
@@ -215,9 +207,8 @@ fn encode_jwt<T: Serialize>(claims: &T, signing_key: &SigningKey, typ: &str) -> 
     // Create signing input: header.payload
     let signing_input = format!("{}.{}", header_b64, payload_b64);
 
-    // Sign with ed25519
     let signature = signing_key.sign(signing_input.as_bytes());
-    let signature_b64 = URL_SAFE_NO_PAD.encode(signature.0);
+    let signature_b64 = URL_SAFE_NO_PAD.encode(&signature.0);
 
     Ok(format!("{}.{}", signing_input, signature_b64))
 }
@@ -225,7 +216,7 @@ fn encode_jwt<T: Serialize>(claims: &T, signing_key: &SigningKey, typ: &str) -> 
 /// Decode JWT claims without verification (for inspection). The header `typ`
 /// must be the expected kind.
 fn decode_claims<T: for<'de> Deserialize<'de>>(token: &str, typ: &str) -> JwtResult<T> {
-    let parts = split_and_check_header(token, typ)?;
+    let parts = split_and_check_header(token, typ, None)?;
     let payload_bytes = URL_SAFE_NO_PAD.decode(parts[1])?;
     let claims: T = serde_json::from_slice(&payload_bytes)?;
     Ok(claims)
@@ -237,16 +228,10 @@ fn decode_and_verify<T: for<'de> Deserialize<'de>>(
     public_key: &PublicKey,
     typ: &str,
 ) -> JwtResult<T> {
-    let parts = split_and_check_header(token, typ)?;
+    let parts = split_and_check_header(token, typ, Some(public_key))?;
 
-    // Decode signature
-    let signature_bytes = URL_SAFE_NO_PAD.decode(parts[2])?;
-    if signature_bytes.len() != 64 {
-        return Err(JwtError::InvalidSignature);
-    }
-    let mut sig_arr = [0u8; 64];
-    sig_arr.copy_from_slice(&signature_bytes);
-    let signature = crate::crypto::Signature(sig_arr);
+    // The signature's algorithm and length are the key's (checked by `verify`).
+    let signature = crate::crypto::Signature(URL_SAFE_NO_PAD.decode(parts[2])?);
 
     // Verify signature over header.payload
     let signing_input = format!("{}.{}", parts[0], parts[1]);

@@ -186,7 +186,7 @@ mod tests {
             id: Id::new("y").unwrap(),
             object_type: ObjectType::Object,
             signing_key: key.public_key(),
-            signature: sbo_core::crypto::Signature([0u8; 64]),
+            signature: sbo_core::crypto::Signature::unsigned(),
             content_type: None,
             content_hash: None,
             payload: None,

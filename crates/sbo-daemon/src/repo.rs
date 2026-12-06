@@ -368,7 +368,7 @@ mod tests {
             id: Id::new("a").unwrap(),
             object_type: ObjectType::Object,
             signing_key: key.public_key(),
-            signature: Signature([0u8; 64]),
+            signature: Signature::unsigned(),
             content_type: Some("text/plain".into()),
             content_hash: Some(ContentHash::sha256(b"hi")),
             payload: Some(b"hi".to_vec()),

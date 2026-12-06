@@ -83,7 +83,7 @@ proptest! {
     fn domain_binding_window_is_inclusive(inception in 0i64..1000, len in 0i64..1000, t in -100i64..2100, hex_form in any::<bool>()) {
         let kp = KeyPair::generate();
         let pk = kp.public_key();
-        let key = if hex_form { format!("ed25519:{}", hex::encode(pk.as_bytes())) } else { pk.to_base64() };
+        let key = if hex_form { pk.to_chain() } else { pk.to_typed() };
         let r = check_domain_binding(&key, &pk, inception, inception + len, t);
         let inside = t >= inception && t <= inception + len;
         prop_assert_eq!(r.is_ok(), inside);
@@ -225,7 +225,7 @@ fn presentation(now: i64, assertion_secs: i64) -> (AccessPresentation, KeyPair, 
     let warrant = Warrant::create(EMAIL, EMAIL, HolderMatcher::new("h").unwrap(), AUD, vec!["action:post".into()], day, &config, None).unwrap();
     let warrant = fixed_clock::warrant_at(warrant, now, &config);
     let assertion: Assertion = fixed_clock::assertion_at(AUD, now, assertion_secs, &access);
-    let key = format!("ed25519:{}", hex::encode(access.public_key().as_bytes()));
+    let key = access.public_key().to_chain();
     (AccessPresentation { access_cert, assertion, warrant, config_cert }, idp, key)
 }
 
