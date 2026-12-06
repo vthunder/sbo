@@ -48,7 +48,7 @@ async fn main() -> anyhow::Result<()> {
         owner: None,
         creator: None,
         content_encoding: None,
-        content_schema: Some("dnssec.v1".to_string()),
+        content_schema: Some("dnssec.v2".to_string()),
         policy_ref: None,
         related: None,
         hlc: Some(hlc),

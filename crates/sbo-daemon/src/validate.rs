@@ -623,11 +623,13 @@ pub fn lww_admits(msg: &Message, existing: Option<&StoredObject>, object_hash: &
     sbo_core::hlc::lww_wins(new_key, old_key)
 }
 
-/// Whether a reference is a raw key (`ed25519:<hex>`, `bls12-381:<hex>`)
+/// Whether a reference is a raw key (`mldsa44:<hex>`, `rsa3072-pss-sha256:<hex>`)
 /// rather than a name or an email. Such a reference is not an identity
 /// (Identity Spec §Owner References; audit 2026-11 Q6 / sbo-yd72).
 fn is_bare_key_reference(reference: &str) -> bool {
-    reference.starts_with("ed25519:") || reference.starts_with("bls12-381:")
+    reference
+        .split_once(':')
+        .is_some_and(|(alg, _)| sbo_core::crypto::Algorithm::from_name(alg).is_some())
 }
 
 /// The effective owner reference for a message, per the Authorization Spec
@@ -1514,7 +1516,7 @@ mod dnssec_repro_tests {
 
         let owner_key = SigningKey::generate();
         register_name(&db, &owner_key);
-        let owner_ref = owner_key.public_key().to_string();
+        let owner_ref = name_for(&owner_key);
 
         // Owner-can-always-act root policy (owner has * on their own subtree).
         let policy: Policy = serde_json::from_value(serde_json::json!({
@@ -1627,7 +1629,7 @@ mod dnssec_repro_tests {
     /// that is a name or an email; audit 2026-11 Q6).
     fn name_for(key: &SigningKey) -> String {
         let pk = key.public_key().to_string();
-        format!("n{}", &pk.trim_start_matches("ed25519:")[..12])
+        format!("n{}", &pk.trim_start_matches("mldsa44:")[..12])
     }
 
     /// Register a key-rooted `identity.v1` record for `key` under `name`.

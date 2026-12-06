@@ -214,7 +214,7 @@ fn evidence_ref_resolves_to_inline_payload() {
     let db = StateDb::open(dir.path()).unwrap();
     let key = SigningKey::generate();
 
-    // A self-authenticating dnssec.v1 evidence object at /sys/dnssec/<issuer>;
+    // A self-authenticating dnssec.v2 evidence object at /sys/dnssec/<issuer>;
     // its payload is the (here, stand-in) RFC 9102 chain.
     let proof = b"\x00\x01dnssec-chain-bytes\xff".to_vec();
     let obj = StoredObject {
@@ -226,7 +226,7 @@ fn evidence_ref_resolves_to_inline_payload() {
         content_hash: ContentHash::sha256(&proof),
         payload: proof.clone(),
         policy_ref: None, related: None,
-        content_schema: Some("dnssec.v1".to_string()),
+        content_schema: Some("dnssec.v2".to_string()),
         owner_ref: None,
         block_number: 1,
         object_hash: [0u8; 32],
@@ -749,7 +749,8 @@ fn lww_admits_only_higher_hlc() {
     assert!(lww_admits(&with_hlc("100.0"), None, &oh));
 
     // Higher HLC wins; lower / equal-physical-lower-counter loses.
-    let existing = stored("100.5", &key.public_key().to_string(), [1u8; 32]);
+    // The stored owner is a reference (a name), never a key (bean sbo-ajvl).
+    let existing = stored("100.5", "alice", [1u8; 32]);
     assert!(lww_admits(&with_hlc("101.0"), Some(&existing), &oh), "higher physical wins");
     assert!(lww_admits(&with_hlc("100.6"), Some(&existing), &oh), "higher counter wins");
     assert!(!lww_admits(&with_hlc("100.4"), Some(&existing), &oh), "lower counter loses");

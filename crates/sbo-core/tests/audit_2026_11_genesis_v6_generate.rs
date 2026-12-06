@@ -2,9 +2,9 @@
 //! `tests/fixtures/mingo-genesis-v6.wire` (sbo-3q6x, decision Q33 (b)).
 //!
 //! The v5 fixture (`mingo-genesis-v5.wire`) is the pre-regenesis live genesis:
-//! Mode B without a `dnssec.v1` opener, root policy last, no `Owner` headers.
-//! Under the strict bootstrap window it is not a genesis, and it is kept only
-//! for the tests that pin its historical hash. This generator rebuilds the
+//! Mode B without a `dnssec.v2` opener, root policy last, no `Owner` headers.
+//! Under the strict bootstrap window it is not a genesis, and since wire v0.6 it does not parse at all. It is kept only as
+//! the source of the object set. This generator rebuilds the
 //! same object set with **test keys** in the new order:
 //!
 //! 1. `/sys/names/sys` (self-signed; the fixture is Mode A because a Mode B
@@ -35,8 +35,33 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-fn hex_of(key: &SigningKey) -> String {
-    key.public_key().to_string().trim_start_matches("ed25519:").to_string()
+/// The v5 fixture is wire 0.5 with Ed25519 keys, which a v0.6 parser refuses.
+/// Only its object set is wanted (every object is re-signed below), so give
+/// each envelope the v0.6 version and a placeholder key and signature of the
+/// right lengths and parse that.
+fn read_v5() -> Vec<Message> {
+    let text = String::from_utf8(std::fs::read(fixtures().join("mingo-genesis-v5.wire")).unwrap()).unwrap();
+    // A payload has no trailing newline, so the next envelope's first header
+    // can share a line with it.
+    let text = text.replace("SBO-Version: 0.5\nAction: ", "SBO-Version: 0.6\nAction: ");
+    let placeholder_key = format!("Public-Key: mldsa44:{}", "ab".repeat(1312));
+    let placeholder_sig = format!("Signature: {}", "cd".repeat(2420));
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let l = line.trim_end_matches('\n');
+        let is_key = l.strip_prefix("Public-Key: ed25519:").is_some_and(|h| h.len() == 64);
+        let is_sig = l.strip_prefix("Signature: ").is_some_and(|h| h.len() == 128 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+        if is_key {
+            out.push_str(&placeholder_key);
+            out.push('\n');
+        } else if is_sig {
+            out.push_str(&placeholder_sig);
+            out.push('\n');
+        } else {
+            out.push_str(line);
+        }
+    }
+    wire::parse_batch(out.as_bytes()).unwrap()
 }
 
 /// Re-sign `m` with `key`, naming `owner`, with `payload` (key literals rewritten).
@@ -58,12 +83,12 @@ fn write_mingo_genesis_v6_fixture() {
     let rewrite = |bytes: &[u8]| -> Vec<u8> {
         String::from_utf8(bytes.to_vec())
             .unwrap()
-            .replace(V5_SYS_HEX, &hex_of(&sys))
-            .replace(V5_CHECKPOINTER_HEX, &hex_of(&checkpointer))
+            .replace(&format!("ed25519:{V5_SYS_HEX}"), &sys.public_key().to_string())
+            .replace(&format!("ed25519:{V5_CHECKPOINTER_HEX}"), &checkpointer.public_key().to_string())
             .into_bytes()
     };
 
-    let v5 = wire::parse_batch(&std::fs::read(fixtures().join("mingo-genesis-v5.wire")).unwrap()).unwrap();
+    let v5 = read_v5();
     let find = |path: &str, id: &str| -> &Message {
         v5.iter().find(|m| m.path.to_string() == path && m.id.as_str() == id).unwrap_or_else(|| panic!("{path}{id}"))
     };
@@ -110,7 +135,9 @@ fn write_mingo_genesis_v6_fixture() {
     assert_eq!(out.len(), 13); // v5 had 14: Mode A has no domain object
     let mut bytes = Vec::new();
     for m in &out {
-        bytes.extend_from_slice(&wire::serialize(m));
+        let w = wire::serialize(m);
+        assert!(!String::from_utf8_lossy(&w).contains("ed25519"), "{}{} still names an Ed25519 key", m.path, m.id);
+        bytes.extend_from_slice(&w);
     }
     let path = fixtures().join("mingo-genesis-v6.wire");
     std::fs::write(&path, &bytes).unwrap();

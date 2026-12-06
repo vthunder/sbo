@@ -39,9 +39,9 @@ pub fn warrant_at(w: Warrant, now: i64, config: &KeyPair) -> Warrant {
 }
 
 /// An assertion for `aud` expiring at `now + secs`, signed exactly as
-/// `Assertion::create` signs (compact EdDSA JWT).
+/// `Assertion::create` signs (compact JWT, `alg` of the access key).
 pub fn assertion_at(aud: &str, now: i64, secs: i64, access: &KeyPair) -> Assertion {
-    let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"EdDSA","typ":"JWT"}"#);
+    let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"ML-DSA-44","typ":"JWT"}"#);
     let claims = URL_SAFE_NO_PAD.encode(serde_json::json!({"exp": now + secs, "aud": aud}).to_string());
     let msg = format!("{header}.{claims}");
     let sig = URL_SAFE_NO_PAD.encode(access.sign(msg.as_bytes()));

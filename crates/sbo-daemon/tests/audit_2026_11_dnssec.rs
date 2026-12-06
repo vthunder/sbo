@@ -61,7 +61,7 @@ fn put_root_policy(db: &StateDb) {
         ],
         "restrictions": [{
             "on": "/sys/dnssec/**",
-            "require": {"schema": "dnssec.v1", "content_type": "application/octet-stream", "dnssec_proof": true}
+            "require": {"schema": "dnssec.v2", "content_type": "application/json", "dnssec_proof": true}
         }]
     }))
     .unwrap();
@@ -71,6 +71,7 @@ fn put_root_policy(db: &StateDb) {
 
 fn pin_root(db: &StateDb, root: &SyntheticRoot) {
     put_obj(db, "/sys/trust/", "dns-root", Some("dns-root.v1"), "application/json", &root.dns_root_v1(0, None));
+    put_obj(db, "/sys/trust/", "dnssec-bar", Some("dnssec-bar.v1"), "application/json", &sbo_core::dnssec_fixture::dnssec_bar_v1());
 }
 
 fn post(key: &SigningKey, path: &str, id: &str, schema: &str, content_type: &str, payload: &[u8]) -> Message {
@@ -105,7 +106,7 @@ fn post(key: &SigningKey, path: &str, id: &str, schema: &str, content_type: &str
 /// is a name or an email (audit 2026-11 Q6, no signer-key fallback).
 fn q6_name_for(key: &SigningKey) -> String {
     let pk = key.public_key().to_string();
-    format!("n{}", &pk.trim_start_matches("ed25519:")[..12])
+    format!("n{}", &pk.trim_start_matches("mldsa44:")[..12])
 }
 
 /// Register the key-rooted `identity.v1` record `q6_name_for(key)` resolves to.
@@ -134,7 +135,7 @@ fn q6_register(db: &StateDb, key: &SigningKey) {
 }
 
 fn dnssec_write(key: &SigningKey, proof: &[u8]) -> Message {
-    post(key, "/sys/dnssec/", DOMAIN, "dnssec.v1", "application/octet-stream", proof)
+    post(key, "/sys/dnssec/", DOMAIN, "dnssec.v2", "application/json", proof)
 }
 
 fn validate(db: &StateDb, msg: &Message, t: i64) -> ValidationResult {
@@ -190,6 +191,7 @@ fn d6_dns_root_history_window_is_checked_at_inclusion_time() {
     put_root_policy(&db);
     let history = sbo_core::dnssec_fixture::dns_root_v1(&[old_root.root_ksk(0, Some(T1 - 1)), new_root.root_ksk(T1, None)]);
     put_obj(&db, "/sys/trust/", "dns-root", Some("dns-root.v1"), "application/json", &history);
+    put_obj(&db, "/sys/trust/", "dnssec-bar", Some("dnssec-bar.v1"), "application/json", &sbo_core::dnssec_fixture::dnssec_bar_v1());
 
     assert!(is_valid(&validate(&db, &dnssec_write(&k, &old_chain), T1 - 10)));
     assert!(!is_valid(&validate(&db, &dnssec_write(&k, &old_chain), T1 + 10)), "retired root");
@@ -210,7 +212,7 @@ fn d6_domain_self_cert_uses_pinned_root() {
     let db = StateDb::open(dir.path()).unwrap();
     q6_register(&db, &domain_key);
     put_root_policy(&db);
-    put_obj(&db, "/sys/dnssec/", DOMAIN, Some("dnssec.v1"), "application/octet-stream", &chain);
+    put_obj(&db, "/sys/dnssec/", DOMAIN, Some("dnssec.v2"), "application/json", &chain);
     let jwt = sbo_core::jwt::create_domain(&domain_key, DOMAIN).unwrap();
     let mut msg = post(&domain_key, "/sys/domains/", DOMAIN, "domain.v1", "application/jwt", jwt.as_bytes());
     msg.auth_evidence = Some(format!("ref:/sys/dnssec/{DOMAIN}"));

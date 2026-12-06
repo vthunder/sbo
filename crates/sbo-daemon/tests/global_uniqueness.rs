@@ -80,7 +80,7 @@ fn signed_post(key: &SigningKey, path: &str, id: &str) -> Message {
 /// is a name or an email (audit 2026-11 Q6, no signer-key fallback).
 fn q6_name_for(key: &SigningKey) -> String {
     let pk = key.public_key().to_string();
-    format!("n{}", &pk.trim_start_matches("ed25519:")[..12])
+    format!("n{}", &pk.trim_start_matches("mldsa44:")[..12])
 }
 
 /// Register the key-rooted `identity.v1` record `q6_name_for(key)` resolves to.

@@ -63,7 +63,7 @@ fn put_root_policy(db: &StateDb) {
         ],
         "restrictions": [{
             "on": "/sys/dnssec/**",
-            "require": {"schema": "dnssec.v1", "content_type": "application/octet-stream", "dnssec_proof": true}
+            "require": {"schema": "dnssec.v2", "content_type": "application/json", "dnssec_proof": true}
         }]
     }))
     .unwrap();
@@ -73,6 +73,7 @@ fn put_root_policy(db: &StateDb) {
 
 fn pin_root(db: &StateDb, root: &SyntheticRoot) {
     put_obj(db, "/sys/trust/", "dns-root", Some("dns-root.v1"), "application/json", &root.dns_root_v1(0, None));
+    put_obj(db, "/sys/trust/", "dnssec-bar", Some("dnssec-bar.v1"), "application/json", &sbo_core::dnssec_fixture::dnssec_bar_v1());
 }
 
 fn post(key: &SigningKey, path: &str, id: &str, schema: &str, content_type: &str, payload: &[u8]) -> Message {
@@ -107,7 +108,7 @@ fn post(key: &SigningKey, path: &str, id: &str, schema: &str, content_type: &str
 /// is a name or an email (audit 2026-11 Q6, no signer-key fallback).
 fn q6_name_for(key: &SigningKey) -> String {
     let pk = key.public_key().to_string();
-    format!("n{}", &pk.trim_start_matches("ed25519:")[..12])
+    format!("n{}", &pk.trim_start_matches("mldsa44:")[..12])
 }
 
 /// Register the key-rooted `identity.v1` record `q6_name_for(key)` resolves to.
@@ -136,7 +137,7 @@ fn q6_register(db: &StateDb, key: &SigningKey) {
 }
 
 fn dnssec_write(key: &SigningKey, proof: &[u8]) -> Message {
-    post(key, "/sys/dnssec/", DOMAIN, "dnssec.v1", "application/octet-stream", proof)
+    post(key, "/sys/dnssec/", DOMAIN, "dnssec.v2", "application/json", proof)
 }
 
 fn validate(db: &StateDb, msg: &Message, t: i64) -> ValidationResult {
@@ -159,7 +160,7 @@ fn d33_refresh_cannot_lower_the_incumbent_rrsig_expiration() {
     pin_root(&db, &root);
 
     // Incumbent: a valid chain expiring at T2, planted as the current occupant.
-    put_obj(&db, "/sys/dnssec/", DOMAIN, Some("dnssec.v1"), "application/octet-stream", &root.browserid_chain(DOMAIN, &txt, T0, T2));
+    put_obj(&db, "/sys/dnssec/", DOMAIN, Some("dnssec.v2"), "application/json", &root.browserid_chain(DOMAIN, &txt, T0, T2));
 
     let older = dnssec_write(&k, &root.browserid_chain(DOMAIN, &txt, T0, T2 - 1));
     let r = validate(&db, &older, T1);
@@ -195,7 +196,7 @@ fn d33_refresh_cannot_carry_a_pre_rotation_dnskey_set() {
         .leaf_key(ZoneKey::generate(&format!("{DOMAIN}.")))
         .leaf_dnskey_window(T1, T2)
         .build(&root);
-    put_obj(&db, "/sys/dnssec/", DOMAIN, Some("dnssec.v1"), "application/octet-stream", &rotated);
+    put_obj(&db, "/sys/dnssec/", DOMAIN, Some("dnssec.v2"), "application/json", &rotated);
 
     let pre_rotation = ChainSpec::new(DOMAIN, &txt)
         .window(T0, T2 + 100)

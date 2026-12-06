@@ -82,7 +82,7 @@ pub async fn create(
 }
 
 /// Capture an RFC 9102 DNSSEC proof of `_browserid.<domain>` and build the
-/// self-authenticating `/sys/dnssec/<domain>` evidence object (dnssec.v1). The
+/// self-authenticating `/sys/dnssec/<domain>` evidence object (dnssec.v2). The
 /// L2 attribution verifier consults this when a write carries no inline
 /// auth_evidence, so seeding it unblocks `<handle>@<domain>`-signed writes.
 ///

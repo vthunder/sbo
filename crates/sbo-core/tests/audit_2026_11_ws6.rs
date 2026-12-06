@@ -13,9 +13,8 @@ use sbo_core::wire;
 
 mod fixed_clock;
 
-/// The pre-regenesis live genesis (app 506 v5). Kept only for the tests that
-/// pin its historical hash; it is not a genesis under the strict bootstrap
-/// window (Q33 (b)), see `d5_the_v5_live_batch_is_not_a_genesis_under_the_strict_window`.
+/// The pre-regenesis live genesis (app 506 v5, wire 0.5). Kept as the source
+/// of the v6 fixture's object set and to pin its historical hash.
 const LIVE_GENESIS: &[u8] = include_bytes!("fixtures/mingo-genesis-v5.wire");
 /// `~/src/mingo/deploy/GENESIS.md`, "v5 canonical identity".
 const LIVE_GENESIS_HASH: &str =
@@ -24,7 +23,7 @@ const LIVE_GENESIS_HASH: &str =
 /// test keys (generator: `audit_2026_11_genesis_v6_generate.rs`).
 const V6_GENESIS: &[u8] = include_bytes!("fixtures/mingo-genesis-v6.wire");
 const V6_GENESIS_HASH: &str =
-    "sha256:3cf23afea0b82bf10cf21925eac86306f9b84e27ec13fbfa1f0eda88f11408a9";
+    "sha256:cd5c66a0aee28895bd5961b111cb78f16963b049867fd7b6505839e08483fb26";
 
 fn signed(key: &SigningKey, payload: &[u8]) -> Message {
     let mut msg = Message {
@@ -356,20 +355,26 @@ fn signing_content_of_received_bytes_equals_what_the_signer_signed() {
 // D3 / D5: the live genesis (mingo v5, app 506)
 // ---------------------------------------------------------------------------
 
-/// For canonical input the raw-bytes hash (State Commitment spec) and the
-/// reserialized hash (code, Genesis spec) agree, and both equal the documented
-/// v5 identity. The divergence is only for non-canonical accepted input (D2).
+/// The pre-regenesis live genesis is wire 0.5 with Ed25519 keys: a v0.6
+/// parser refuses it whole. Its bytes still hash to the documented identity.
 #[test]
-fn live_genesis_raw_and_reserialized_hashes_agree() {
-    let raw = ContentHash::sha256(LIVE_GENESIS).to_string();
-    let reserialized = sbo_core::genesis_hash_from_wire(LIVE_GENESIS).unwrap().to_string();
-    assert_eq!(raw, LIVE_GENESIS_HASH);
-    assert_eq!(reserialized, LIVE_GENESIS_HASH);
-    let msgs = wire::parse_batch(LIVE_GENESIS).unwrap();
-    assert_eq!(msgs.len(), 14);
-    for m in &msgs {
+fn the_v5_live_genesis_does_not_parse_under_v0_6() {
+    assert_eq!(ContentHash::sha256(LIVE_GENESIS).to_string(), LIVE_GENESIS_HASH);
+    assert!(wire::parse_batch(LIVE_GENESIS).is_err());
+    assert!(sbo_core::genesis_hash_from_wire(LIVE_GENESIS).is_err());
+}
+
+/// For canonical input the raw-bytes hash (State Commitment spec) and the
+/// reserialized hash (code, Genesis spec) agree. The divergence is only for
+/// non-canonical accepted input (D2).
+#[test]
+fn genesis_raw_and_reserialized_hashes_agree() {
+    let raw = ContentHash::sha256(V6_GENESIS).to_string();
+    let reserialized = sbo_core::genesis_hash_from_wire(V6_GENESIS).unwrap().to_string();
+    assert_eq!(raw, V6_GENESIS_HASH);
+    assert_eq!(reserialized, V6_GENESIS_HASH);
+    for m in &wire::parse_batch(V6_GENESIS).unwrap() {
         assert!(verify_message(m).is_ok());
-        assert_eq!(wire::serialize(m).len(), wire::serialize(m).len());
     }
 }
 
@@ -391,17 +396,6 @@ fn d5_genesis_validate_accepts_the_v6_batch() {
     for m in &msgs[2..] {
         assert!(m.owner.is_some() || m.path.to_string() == "/sys/names/", "{}{} has no Owner", m.path, m.id);
     }
-}
-
-/// The pre-regenesis live batch (v5) is NOT a genesis under Q33 (b): its
-/// first message is the domain object, not a `dnssec.v1` opener (Q8), and its
-/// root policy comes last. It stays in the tree only to pin its historical
-/// hash (`live_genesis_raw_and_reserialized_hashes_agree`).
-#[test]
-fn d5_the_v5_live_batch_is_not_a_genesis_under_the_strict_window() {
-    let msgs = wire::parse_batch(LIVE_GENESIS).unwrap();
-    let e = sbo_core::Genesis::validate(&msgs).unwrap_err();
-    assert!(matches!(e, sbo_core::GenesisError::NotAGenesis(_)), "{e}");
 }
 
 /// A batch with no root policy at all is not a genesis.
@@ -552,13 +546,14 @@ fn d24_payload_signed_by_admits_the_domain_key_and_rejects_a_forged_issuer() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn jwt_alg_is_pinned_to_eddsa_and_signature_length_to_64() {
+fn jwt_alg_is_pinned_to_the_key_algorithm() {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let key = SigningKey::generate();
     let token = sbo_core::jwt::create_domain(&key, "example.com").unwrap();
     assert!(sbo_core::jwt::verify_domain(&token).is_ok());
     let parts: Vec<&str> = token.split('.').collect();
-    for alg in ["none", "HS256", "ES256"] {
+    // `PS256` is a known `alg`, and not this (ML-DSA) key's.
+    for alg in ["none", "HS256", "ES256", "EdDSA", "PS256"] {
         let header = URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"{alg}","typ":"JWT"}}"#));
         let t = format!("{}.{}.{}", header, parts[1], parts[2]);
         assert!(sbo_core::jwt::verify_domain(&t).is_err(), "alg {alg} accepted");

@@ -325,9 +325,8 @@ mod tests {
     fn wire_msg(id: &str, body: &str) -> Vec<u8> {
         // The parser checks Content-Hash against the payload (audit D1).
         let content_hash = sbo_core::crypto::ContentHash::sha256(body.as_bytes()).to_string();
-        let pk = "ed25519:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let sig = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\
-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let pk = format!("mldsa44:{}", "ab".repeat(1312));
+        let sig = "cd".repeat(2420);
         format!(
             "SBO-Version: 0.6\n\
 Action: post\n\

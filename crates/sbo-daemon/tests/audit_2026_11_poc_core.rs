@@ -62,7 +62,7 @@ fn signed(key: &SigningKey, path: &str, id: &str, schema: Option<&str>, payload:
 /// is a name or an email (audit 2026-11 Q6, no signer-key fallback).
 fn q6_name_for(key: &SigningKey) -> String {
     let pk = key.public_key().to_string();
-    format!("n{}", &pk.trim_start_matches("ed25519:")[..12])
+    format!("n{}", &pk.trim_start_matches("mldsa44:")[..12])
 }
 
 /// Register the key-rooted `identity.v1` record `q6_name_for(key)` resolves to.
@@ -229,7 +229,7 @@ fn poc_d7_failing_self_cert_domain_is_rejected() {
 
     // Evidence object present but garbage: the self-cert cannot verify. (Planted
     // directly in state: the write gate itself would refuse the garbage proof.)
-    let ev = signed(&sys, "/sys/dnssec/", "evil.example", Some("dnssec.v1"), b"not-a-proof");
+    let ev = signed(&sys, "/sys/dnssec/", "evil.example", Some("dnssec.v2"), b"not-a-proof");
     let stored = sbo_daemon::validate::message_to_stored_object(&ev, 1, Some(&db), [7u8; 32], &ctx(&db)).unwrap();
     db.put_object(&stored).unwrap();
 

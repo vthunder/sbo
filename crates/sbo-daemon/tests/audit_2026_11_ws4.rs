@@ -463,8 +463,12 @@ fn q6_explicit_bare_key_owner_is_rejected() {
     put_root_policy(&db, serde_json::json!({ "grants": [{"to": "*", "can": ["create"], "on": "/u/**"}] }));
     let k = SigningKey::generate();
     put_name(&db, "k", &k);
+    // A v0.6 key string is longer than an identifier may be, so a bare key
+    // cannot even be written as an `Owner`.
+    assert!(Id::new(key_ref(&k)).is_err());
+    // Something shaped like a key reference is still refused as one.
     let mut msg = post(&k, "k", "/u/", "x", b"{}");
-    msg.owner = Some(Id::new(key_ref(&k)).unwrap());
+    msg.owner = Some(Id::new("mldsa44:00ff").unwrap());
     msg.sign(&k);
     let r = validate(&db, &msg, &ctx(&db));
     assert!(!is_valid(&r), "bare-key Owner must be rejected, got {r:?}");
@@ -678,7 +682,7 @@ fn d7_domain_with_failing_self_cert_is_invalid() {
     let db = StateDb::open(dir.path()).unwrap();
     put_root_policy(&db, serde_json::json!({ "grants": [{"to": "*", "can": ["create"], "on": "/sys/domains/**"}] }));
     // Evidence object present, but garbage: the self-cert cannot verify.
-    put_obj(&db, "/sys/dnssec/", "example.com", "sys", Some("dnssec.v1"), b"not-a-proof");
+    put_obj(&db, "/sys/dnssec/", "example.com", "sys", Some("dnssec.v2"), b"not-a-proof");
 
     let k = SigningKey::generate();
     put_name(&db, "k", &k);

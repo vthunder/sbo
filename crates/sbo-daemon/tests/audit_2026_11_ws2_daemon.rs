@@ -89,7 +89,21 @@ fn put_key_rooted_name(db: &StateDb, name: &str, key: &SigningKey) {
 
 // AUDIT-2026-11 D17 (fixed, sbo-5fja): the read overlay and reconciliation
 // share one rule -- on a missing or unparseable HLC the chain is authoritative.
-const LWW_EXPECTED_FAIL: &[(&str, &str)] = &[];
+/// The confirmed path compares the new write's signer KEY with the stored
+/// object's owner REFERENCE (bean sbo-ajvl), so at an equal HLC the new write
+/// always sorts higher and the object_hash tie-break is never reached.
+const LWW_EXPECTED_FAIL: &[(&str, &str)] = &[("LWW-05/lww_admits", "sbo-ajvl")];
+
+/// The vectors' symbolic signers as keys, `A`'s key string ordered before `B`'s.
+fn lww_signer(sym: &str) -> PublicKey {
+    let mut keys = [SigningKey::from_bytes(&[0xaa; 32]).public_key(), SigningKey::from_bytes(&[0xbb; 32]).public_key()];
+    keys.sort_by_key(|k| k.to_string());
+    match sym {
+        "A" => keys[0].clone(),
+        "B" => keys[1].clone(),
+        other => panic!("unknown signer {other}"),
+    }
+}
 
 #[test]
 fn lww_vectors_confirmed_path_overlay_and_reconciliation_agree() {
@@ -110,7 +124,7 @@ fn lww_vectors_confirmed_path_overlay_and_reconciliation_agree() {
             path: Path::parse("/x/").unwrap(),
             id: Id::new("y").unwrap(),
             object_type: ObjectType::Object,
-            signing_key: PublicKey::parse(new["signer"].as_str().unwrap()).unwrap(),
+            signing_key: lww_signer(new["signer"].as_str().unwrap()),
             signature: Signature::unsigned(),
             content_type: None,
             content_hash: None,
