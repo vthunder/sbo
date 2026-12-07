@@ -1,11 +1,11 @@
 ---
 # sbo-bu4o
 title: Checkpoint authority cannot write on a domain-certified repo
-status: todo
+status: completed
 type: bug
 priority: high
 created_at: 2026-12-07T09:29:23Z
-updated_at: 2026-12-07T09:29:23Z
+updated_at: 2026-12-07T12:15:43Z
 ---
 
 Found 2026-12-07 on a local chain with a mingo-shaped (Mode B) genesis. Not a v2 regression: it follows from the November audit rules (sbo-yd72: no signer-key fallback, no bare-key owners).
@@ -24,3 +24,9 @@ Needs a decision, options:
 Check first whether production (avail:turing:530) has had any checkpoint since 2026-11-06.
 
 Reproduce: mingo `rehearsal_files` test + sbo docs/local-chain.md.
+
+## Summary of Changes
+
+Resolved by naming machine keys (see sbo-5exx): the domain key certifies the checkpoint key as sys-checkpointer@<domain>, the key posts its own name record, and the daemon publishes checkpoints owned by that name. On a local chain with a mingo-shaped genesis: 'Post /sys/checkpoints/block-2 by sys-checkpointer@mingo.example.com applied'.
+
+Not checked: whether production has had a checkpoint since 2026-11-06 (it runs an older sbo revision).
