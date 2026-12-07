@@ -78,4 +78,14 @@ ignore = [
     # chrono unmaintained (direct dependency of sbo-capture, also via
     # browserid-core): no vulnerability; replacing it is a source change.
     "RUSTSEC-2026-0543",
+    # hickory-proto 0.25.2, new in the tree with protocol v2: sbo-capture uses
+    # browserid-dnssec, which fetches DNS answers through hickory-client. All
+    # four are bugs in hickory's own DNSSEC validator, which nothing here
+    # calls: chains are validated by dnssec-prover. browserid-ng ignores the
+    # same four for the same reason; the fix is its hickory 0.26 rewrite
+    # (bean browserid-ng-2n93). Review: 2026-12-15.
+    "RUSTSEC-2026-0118", # NSEC3 closest-encloser loop
+    "RUSTSEC-2026-0504", # DNSSEC validation (unused)
+    "RUSTSEC-2026-0532", # DNSSEC validation (unused)
+    "RUSTSEC-2026-0549", # DNSSEC validation (unused)
 ]

@@ -91,6 +91,13 @@ ignore = [
     # chrono unmaintained (direct dependency of sbo-capture, also via
     # browserid-core): no vulnerability; replacing it is a source change.
     "RUSTSEC-2026-0543",
+    # hickory-proto 0.25.2 (via browserid-dnssec in sbo-capture, protocol v2):
+    # bugs in hickory's DNSSEC validator, which is not used (dnssec-prover
+    # validates). See .cargo/audit.toml. Review: 2026-12-15.
+    "RUSTSEC-2026-0118",
+    "RUSTSEC-2026-0504",
+    "RUSTSEC-2026-0532",
+    "RUSTSEC-2026-0549",
 ]
 
 [bans]
