@@ -40,3 +40,6 @@ ring = "0.17"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.2", features = ["js"] }
+# ml-dsa's own dependency tree uses getrandom 0.4, whose browser backend is
+# a separate opt-in.
+getrandom-04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }

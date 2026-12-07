@@ -154,6 +154,15 @@ pub fn signing_bytes(spec: &EnvelopeSpec) -> Result<Vec<u8>, KitError> {
 pub fn assemble_wire(spec: &EnvelopeSpec, signature_hex: &str) -> Result<Vec<u8>, KitError> {
     let mut msg = build_message(spec)?;
     msg.signature = Signature::parse(signature_hex).map_err(|e| KitError::Signature(e.to_string()))?;
+    // Wire Format, Validation Rule 10: a parser would refuse any other length.
+    let want = msg.signing_key.algorithm.signature_len();
+    if msg.signature.0.len() != want {
+        return Err(KitError::Signature(format!(
+            "a {} signature is {want} bytes, got {}",
+            msg.signing_key.algorithm.name(),
+            msg.signature.0.len()
+        )));
+    }
     Ok(wire::serialize(&msg))
 }
 
