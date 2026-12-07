@@ -596,6 +596,39 @@ pub fn set_trust_brokers(signing_key: &SigningKey, brokers: &[&str]) -> Vec<u8> 
     wire::serialize(&msg)
 }
 
+/// Pin the attester keys at `/sys/trust/attester` (`attester.v1`): each key
+/// in force from `valid_from` with no end. Seed it during genesis, beside
+/// [`set_trust_brokers`]. A key that is not `mldsa44` is an error: an
+/// attester key signs DNSSEC algorithm 18 only.
+pub fn set_trust_attester(
+    signing_key: &SigningKey,
+    keys: &[browserid_core::PublicKey],
+    valid_from: i64,
+) -> Result<Vec<u8>, String> {
+    if keys.is_empty() {
+        return Err("no attester key given".into());
+    }
+    let mut entries = Vec::new();
+    for key in keys {
+        let mut ksk = crate::attribution::RootKsk::for_attester_key(key)
+            .ok_or_else(|| format!("attester key {} is not mldsa44", key.kid()))?;
+        ksk.valid_from = valid_from;
+        entries.push(ksk);
+    }
+    let payload = serde_json::to_vec(&serde_json::json!({ "keys": entries })).expect("attester.v1 serialization");
+    Ok(signed_object(signing_key, "/sys/trust/", "attester", "attester.v1", "application/json", payload, Some("sys"), None, None))
+}
+
+/// Pin the DNSSEC algorithm bar at `/sys/trust/dnssec-bar` (`dnssec-bar.v1`):
+/// one entry, in force from `valid_from`. Seed it during genesis.
+pub fn set_trust_dnssec_bar(signing_key: &SigningKey, algorithms: &[u8], valid_from: i64) -> Vec<u8> {
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "history": [{ "algorithms": algorithms, "valid_from": valid_from }]
+    }))
+    .expect("dnssec-bar.v1 serialization");
+    signed_object(signing_key, "/sys/trust/", "dnssec-bar", "dnssec-bar.v1", "application/json", payload, Some("sys"), None, None)
+}
+
 /// Post an RFC 9102 DNSSEC proof of `_browserid.<domain>` to `/sys/dnssec/<domain>`.
 ///
 /// This is the on-chain, self-authenticating evidence the L2 attribution verifier
@@ -1365,5 +1398,27 @@ mod tests {
         let (_, restriction) = dnssec_self_auth_policy_entries();
         assert_eq!(restriction["require"]["schema"].as_str(), msg.content_schema.as_deref());
         assert_eq!(restriction["require"]["content_type"].as_str(), msg.content_type.as_deref());
+    }
+
+    /// The anchor presets write what the daemon's loader parses.
+    #[test]
+    fn trust_anchor_presets_round_trip_through_the_parsers() {
+        use crate::attribution::{TrustAnchors, PROTOCOL_BAR};
+        let key = SigningKey::generate();
+        let attester = browserid_core::KeyPair::generate().public_key();
+        let wire = set_trust_attester(&key, &[attester.clone()], 1_800_000_000).unwrap();
+        let msg = &crate::wire::parse_batch(&wire).unwrap()[0];
+        assert_eq!((msg.path.to_string().as_str(), msg.id.as_str()), ("/sys/trust/", "attester"));
+        let keys = TrustAnchors::parse_attester(msg.payload.as_ref().unwrap()).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!((keys[0].algorithm, keys[0].valid_from, keys[0].valid_until), (18, 1_800_000_000, None));
+        assert!(keys[0].active_at(1_800_000_000) && !keys[0].active_at(1_799_999_999));
+        assert!(set_trust_attester(&key, &[], 0).is_err());
+
+        let wire = set_trust_dnssec_bar(&key, PROTOCOL_BAR, 1_800_000_000);
+        let msg = &crate::wire::parse_batch(&wire).unwrap()[0];
+        assert_eq!(msg.id.as_str(), "dnssec-bar");
+        let bar = TrustAnchors::parse_bar(msg.payload.as_ref().unwrap()).unwrap();
+        assert_eq!((bar[0].algorithms.as_slice(), bar[0].valid_from), (PROTOCOL_BAR, 1_800_000_000));
     }
 }
