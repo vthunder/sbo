@@ -467,7 +467,7 @@ A checkpoint commits to `state_root` **as of `block`** — the root over all obj
 
 ### Checkpoint authority
 
-A checkpoint is an ordinary signed on-chain write to `/sys/checkpoints/`, so genesis policy MUST grant write access to `/sys/checkpoints/**` to the deployment's **checkpoint authority** — the genesis `sys` identity, or a key `sys` delegates for least privilege (rotatable without a genesis change). The authority signature is the T2 trust anchor (see [Trust Mechanisms](#trust-mechanisms)); it is not a source of canonical truth.
+A checkpoint is an ordinary signed on-chain write to `/sys/checkpoints/`, so genesis policy MUST grant write access to `/sys/checkpoints/**` to the deployment's **checkpoint authority** — the genesis `sys` identity, or a key `sys` delegates for least privilege (rotatable without a genesis change). Like every write, a checkpoint names an owner, so a delegated key holds a name under `/sys/names/` ([Setting up a repository](./SBO%20Genesis%20Specification.md#setting-up-a-repository)). The authority signature is the T2 trust anchor (see [Trust Mechanisms](#trust-mechanisms)); it is not a source of canonical truth.
 
 ### Checkpoint Object
 

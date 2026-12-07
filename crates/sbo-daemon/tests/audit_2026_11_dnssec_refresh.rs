@@ -59,7 +59,8 @@ fn put_root_policy(db: &StateDb) {
     let policy: Policy = serde_json::from_value(serde_json::json!({
         "grants": [
             {"to": "*", "can": ["create", "update"], "on": "/sys/dnssec/**"},
-            {"to": "*", "can": ["create"], "on": "/sys/domains/**"}
+            {"to": "*", "can": ["create"], "on": "/sys/domains/**"},
+            {"to": "*", "can": ["create"], "on": "/sys/names/"}
         ],
         "restrictions": [{
             "on": "/sys/dnssec/**",
@@ -113,7 +114,11 @@ fn q6_name_for(key: &SigningKey) -> String {
 
 /// Register the key-rooted `identity.v1` record `q6_name_for(key)` resolves to.
 fn q6_register(db: &StateDb, key: &SigningKey) {
-    let name = q6_name_for(key);
+    q6_register_as(db, key, &q6_name_for(key));
+}
+
+fn q6_register_as(db: &StateDb, key: &SigningKey, name: &str) {
+    let name = name.to_string();
     let jwt = sbo_core::jwt::create_self_signed_identity(key, &name, None).unwrap();
     db.put_object(&StoredObject {
         path: Path::parse("/sys/names/").unwrap(),
@@ -219,50 +224,62 @@ fn d33_refresh_cannot_carry_a_pre_rotation_dnskey_set() {
 // ───────────────────────── the daemon's own refresh ─────────────────────────
 
 /// The write `/v1/submit` posts ahead of a client's message
-/// (`evidence::refresh_wire`): a throwaway key, no Owner, no name record. It
-/// is admitted on its merits, as an empty slot's first evidence and as a
-/// refresh of an occupied one, and it stays subject to the freshness rule.
-/// Found on a local chain: it was refused with "no owner", so no attributed
-/// write could follow once the on-chain evidence was stale or absent.
+/// (`evidence::refresh_wire`) is the node's own: signed by the node key,
+/// owned by the node's name. It passes the ordinary rules, and an unowned
+/// write to `/sys/dnssec/` is refused like any other.
 #[test]
-fn the_daemons_unowned_refresh_is_admitted_on_its_merits() {
+fn the_daemons_refresh_is_an_ordinary_write_by_a_named_node() {
+    use sbo_daemon::evidence::{node_writer, refresh_wire};
     let root = SyntheticRoot::generate();
     let txt = browserid_txt_for_sbo_key(&SigningKey::generate().public_key());
     let dir = tempdir().unwrap();
     let db = StateDb::open(dir.path()).unwrap();
     put_root_policy(&db);
     pin_root(&db, &root);
-    let refresh = |proof: Vec<u8>, domain: &str| {
-        let wire = sbo_daemon::evidence::refresh_wire(domain, proof);
-        sbo_core::wire::parse(&wire).unwrap()
-    };
 
-    // Into an empty slot.
-    let first = refresh(root.browserid_chain(DOMAIN, &txt, T0, T2), DOMAIN);
-    assert!(first.owner.is_none() && first.creator.is_none());
+    // A self-signed repository: the node holds no name yet, so it claims one
+    // first. Both writes validate in order.
+    let key = SigningKey::generate();
+    let node = node_writer(&db, &key, Some("sys-node")).unwrap();
+    assert_eq!(node.name, "sys-node");
+    let claim = sbo_core::wire::parse(node.claim.as_ref().expect("a claim to post first")).unwrap();
+    let r = validate(&db, &claim, T1);
+    assert!(is_valid(&r), "{}", reason(&r));
+    // (apply the claim, as the pipeline would)
+    q6_register_as(&db, &key, "sys-node");
+
+    // Named: no claim, and the refresh is owned by the name.
+    let node = node_writer(&db, &key, None).unwrap();
+    assert!(node.claim.is_none());
+    assert_eq!(node.name, "sys-node");
+    let first = sbo_core::wire::parse(&refresh_wire(&node, DOMAIN, root.browserid_chain(DOMAIN, &txt, T0, T2))).unwrap();
+    assert_eq!(first.owner.as_ref().map(|o| o.as_str()), Some("sys-node"));
     let r = validate(&db, &first, T1);
     assert!(is_valid(&r), "{}", reason(&r));
 
-    // Over an occupant: newer is a refresh, older is a rollback.
+    // Subject to the same payload and freshness rules as anyone's.
     put_obj(&db, "/sys/dnssec/", DOMAIN, Some("dnssec.v2"), "application/json", &root.browserid_chain(DOMAIN, &txt, T0, T2));
-    let r = validate(&db, &refresh(root.browserid_chain(DOMAIN, &txt, T0, T2 + 1), DOMAIN), T1);
-    assert!(is_valid(&r), "{}", reason(&r));
-    assert!(!is_valid(&validate(&db, &refresh(root.browserid_chain(DOMAIN, &txt, T0, T2 - 1), DOMAIN), T1)));
+    let parse = |w: Vec<u8>| sbo_core::wire::parse(&w).unwrap();
+    assert!(is_valid(&validate(&db, &parse(refresh_wire(&node, DOMAIN, root.browserid_chain(DOMAIN, &txt, T0, T2 + 1))), T1)));
+    assert!(!is_valid(&validate(&db, &parse(refresh_wire(&node, DOMAIN, root.browserid_chain(DOMAIN, &txt, T0, T2 - 1))), T1)));
+    assert!(!is_valid(&validate(&db, &parse(refresh_wire(&node, DOMAIN, b"{}".to_vec())), T1)));
+    assert!(!is_valid(&validate(&db, &parse(refresh_wire(&node, "other.example", root.browserid_chain(DOMAIN, &txt, T0, T2 + 1))), T1)));
 
-    // Not evidence, evidence for another domain, evidence outside its window,
-    // evidence under an unpinned root: all refused.
-    assert!(!is_valid(&validate(&db, &refresh(b"{}".to_vec(), DOMAIN), T1)));
-    assert!(!is_valid(&validate(&db, &refresh(root.browserid_chain(DOMAIN, &txt, T0, T2 + 1), "other.example"), T1)));
-    assert!(!is_valid(&validate(&db, &refresh(root.browserid_chain(DOMAIN, &txt, T0, T2 + 1), DOMAIN), T2 + 200_000)));
-    let stranger_root = SyntheticRoot::generate();
-    assert!(!is_valid(&validate(&db, &refresh(stranger_root.browserid_chain(DOMAIN, &txt, T0, T2 + 1), DOMAIN), T1)));
+    // A proof past its window is not evidence at this block's time.
+    let late = validate(&db, &parse(refresh_wire(&node, DOMAIN, root.browserid_chain(DOMAIN, &txt, T0, T2 + 1))), T2 + 200_000);
+    assert!(reason(&late).contains("validity window"), "{}", reason(&late));
 
-    // The exemption is for evidence only: an unowned write anywhere else, by
-    // the same kind of key, is still refused.
-    let k = SigningKey::generate();
-    let mut elsewhere = post(&k, "/notes/", "x", "note.v1", "application/json", b"{}");
-    elsewhere.owner = None;
-    elsewhere.sign(&k);
-    let r = validate(&db, &elsewhere, T1);
+    // No owner, no write: there is no exception for evidence.
+    let mut unowned = parse(refresh_wire(&node, DOMAIN, root.browserid_chain(DOMAIN, &txt, T0, T2 + 1)));
+    unowned.owner = None;
+    unowned.sign(&key);
+    let r = validate(&db, &unowned, T1);
     assert!(reason(&r).contains("no owner"), "{}", reason(&r));
+
+    // A key that is not the node's cannot write as the node.
+    let stranger = SigningKey::generate();
+    let mut forged = parse(refresh_wire(&node, DOMAIN, root.browserid_chain(DOMAIN, &txt, T0, T2 + 1)));
+    forged.signing_key = stranger.public_key();
+    forged.sign(&stranger);
+    assert!(!is_valid(&validate(&db, &forged, T1)));
 }

@@ -698,13 +698,48 @@ impl RepoApi for DaemonState {
         }
         let deadline = now + sbo_daemon::evidence::DEFAULT_MARGIN_SECS;
         let stale = sbo_daemon::evidence::stale_issuers(&overlay, &issuers, deadline);
-        let refreshes = sbo_daemon::evidence::build_refreshes(&stale)
-            .await
-            .map_err(|e| ApiError::internal(format!("issuer evidence: {e}")))?;
+        // The refresh is this node's own write, under its own name
+        // (config `[node]`). A node with no identity on the repository
+        // refreshes nothing, and says why.
+        let node_key = if stale.is_empty() {
+            None
+        } else {
+            let no_refresh = |why: String| {
+                ApiError::bad_request(format!(
+                    "DNSSEC evidence for {} is absent or stale on this repository and this node cannot refresh it: {why}",
+                    stale.join(", ")
+                ))
+            };
+            let path = self
+                .config
+                .node
+                .key_file
+                .as_ref()
+                .ok_or_else(|| no_refresh("no [node] key_file is configured".into()))?;
+            Some(load_checkpoint_key(path).map_err(|e| no_refresh(format!("[node] key_file: {e}")))?)
+        };
+        let mut refreshes: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut node_claim: Option<Vec<u8>> = None;
+        if let Some(key) = node_key.as_ref() {
+            let node = sbo_daemon::evidence::node_writer(&overlay, key, self.config.node.name.as_deref()).map_err(|why| {
+                ApiError::bad_request(format!(
+                    "DNSSEC evidence for {} is absent or stale on this repository and this node cannot refresh it: {why}",
+                    stale.join(", ")
+                ))
+            })?;
+            refreshes = sbo_daemon::evidence::build_refreshes(&node, &stale)
+                .await
+                .map_err(|e| ApiError::internal(format!("issuer evidence: {e}")))?;
+            node_claim = node.claim;
+        }
         let evidence_refreshed: Vec<String> = refreshes.iter().map(|(d, _)| d.clone()).collect();
         let mut messages: Vec<sbo_core::message::Message> = Vec::new();
         let mut raws: Vec<Vec<u8>> = Vec::new();
         let mut refresh_wires: Vec<Vec<u8>> = Vec::new();
+        // The node's name claim, when it has to make one, goes first.
+        if let Some(claim) = node_claim {
+            refreshes.insert(0, ("the node's name".to_string(), claim));
+        }
         for (domain, wire) in refreshes {
             let parsed = sbo_core::wire::parse_batch_raw(&wire)
                 .map_err(|e| ApiError::internal(format!("evidence refresh for {domain}: {e}")))?;
@@ -941,19 +976,32 @@ async fn checkpoint_if_due(
             if cfg.publish {
                 match checkpoint_key {
                     Some(key) => {
-                        let wire = build_checkpoint_wire(
-                            key,
-                            head,
-                            &sbo_daemon::trust::format_state_root(&root),
-                            prev_checkpoint.as_deref(),
-                            now,
-                        );
-                        // Route through the ordered finality-gated queue (bean
-                        // sbo-hy4r) so a node-emitted checkpoint never reorders
-                        // relative to the content it commits.
-                        queue.enqueue(wire).await;
-                        tracing::info!("queued checkpoint.v1 for block {head} for on-chain submission");
-                        *prev_checkpoint = Some(format!("/sys/checkpoints/block-{head}"));
+                        // A checkpoint is owned by the authority's name on
+                        // this repository. The operator establishes that name
+                        // (a /sys/names record for this key); without it the
+                        // write would be dropped on replay, so it is not sent.
+                        match state_db.get_name_for_pubkey(&key.public_key().to_string()) {
+                            Ok(Some(owner)) => {
+                                let wire = build_checkpoint_wire(
+                                    key,
+                                    &owner,
+                                    head,
+                                    &sbo_daemon::trust::format_state_root(&root),
+                                    prev_checkpoint.as_deref(),
+                                    now,
+                                );
+                                // Route through the ordered finality-gated queue (bean
+                                // sbo-hy4r) so a node-emitted checkpoint never reorders
+                                // relative to the content it commits.
+                                queue.enqueue(wire).await;
+                                tracing::info!("queued checkpoint.v1 for block {head} for on-chain submission, as {owner}");
+                                *prev_checkpoint = Some(format!("/sys/checkpoints/block-{head}"));
+                            }
+                            Ok(None) => tracing::warn!(
+                                "checkpoint publish=true but the authority key holds no /sys/names record on this repository; on-chain publish skipped"
+                            ),
+                            Err(e) => tracing::warn!("checkpoint: name lookup failed, on-chain publish skipped: {e}"),
+                        }
                     }
                     None => tracing::warn!(
                         "checkpoint publish=true but no authority key loaded; on-chain publish skipped"
@@ -1164,6 +1212,7 @@ fn load_checkpoint_key(path: &std::path::Path) -> anyhow::Result<sbo_core::crypt
 /// `block`. Write-once (`create`): each `block-<h>` id is written exactly once.
 fn build_checkpoint_wire(
     key: &sbo_core::crypto::SigningKey,
+    owner: &str,
     block: u64,
     state_root_hex: &str,
     prev: Option<&str>,
@@ -1188,7 +1237,7 @@ fn build_checkpoint_wire(
         content_type: Some("application/json".to_string()),
         content_hash: Some(ContentHash::sha256(&payload)),
         payload: Some(payload),
-        owner: None,
+        owner: Some(Id::new(owner).expect("a name read from state")),
         creator: None,
         content_encoding: None,
         content_schema: Some("checkpoint.v1".to_string()),

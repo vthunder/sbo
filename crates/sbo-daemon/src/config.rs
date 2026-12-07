@@ -19,6 +19,8 @@ pub struct Config {
     #[serde(default)]
     pub checkpoint: CheckpointConfig,
     #[serde(default)]
+    pub node: NodeConfig,
+    #[serde(default)]
     pub attest: AttestConfig,
     #[serde(default)]
     pub trust: TrustConfig,
@@ -150,6 +152,30 @@ impl Default for ProverConfig {
             dev_mode: false,
         }
     }
+}
+
+/// This node's own identity on the repositories it writes to.
+///
+/// A node writes on its own account in one case: the DNSSEC evidence refresh
+/// that `/v1/submit` posts ahead of a client's write. Like every write, that
+/// one names an owner, so the node needs a name under `/sys/names/` bound to
+/// this key:
+///
+/// - on a domain-certified repository the operator names the key (a record
+///   certified by the domain key, usually in the setup batch after genesis);
+/// - on a self-signed repository names are first-come, and the node claims
+///   `name` itself the first time it needs to write.
+///
+/// With no key, the node refreshes nothing: a write whose issuer evidence is
+/// stale is refused with a message that says so.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NodeConfig {
+    /// The node's signing key (JSON `{"secret_key": "<hex seed>"}`, mode 0600).
+    #[serde(default)]
+    pub key_file: Option<PathBuf>,
+    /// The name to claim on a self-signed repository. Default: `node-<key id>`.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// Checkpoint + snapshot configuration (State Commitment fast-sync).
@@ -420,6 +446,7 @@ impl Default for Config {
             prover: ProverConfig::default(),
             light: LightModeConfig::default(),
             checkpoint: CheckpointConfig::default(),
+            node: NodeConfig::default(),
             attest: AttestConfig::default(),
             trust: TrustConfig::default(),
             http: HttpConfig::default(),

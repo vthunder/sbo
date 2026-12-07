@@ -93,9 +93,14 @@ A write attributing signer key `K` to email `e` carries:
 
 `/sys/dnssec/<domain>` objects (`dnssec.v2`) hold that payload for a
 domain and are **self-authorizing**: policy grants create/update on
-`/sys/dnssec/**` to any signer under a `dnssec_proof` restriction (see the
+`/sys/dnssec/**` to any identity under a `dnssec_proof` restriction (see the
 [Policy Specification](./SBO%20Policy%20Specification.md#self-authorizing-dnssec-objects-dnssec_proof)),
-because the proof attests its own domain — it needs no prior identity to post.
+because the proof attests its own domain — the writer needs no authority over
+that domain. Like every write it names an owner: the writer is any identity on
+the repository, usually the submitting node's own name
+([Setting up a repository](./SBO%20Genesis%20Specification.md#setting-up-a-repository)).
+The restriction requires the proof's RRSIG window to contain the inclusion
+time.
 This is what lets a fresh proof be published permissionlessly for *any* domain,
 subject to the monotonic-freshness rule of §5.
 
@@ -211,7 +216,7 @@ An attester proof is valid for at most 7 days.
 > legacy identity JWT), and for each whose on-chain proof would not cover
 > inclusion (now + a margin, default 3600 s) captures fresh evidence (the
 > real chain when it meets the bar, else the attester's proof) and
-> enqueues a self-authorizing `dnssec.v2` refresh **ahead of** the write,
+> enqueues a `dnssec.v2` refresh, signed by the node's key and owned by its name, **ahead of** the write,
 > so the refresh precedes it in chain order. The response lists them in
 > `evidence_refreshed`. Clients need no refresh logic of their own; a writer
 > that bypasses the daemon (submitting straight to the DA layer) remains

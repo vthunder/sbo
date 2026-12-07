@@ -513,12 +513,6 @@ pub fn resolve_creator(msg: &Message, state: Option<&dyn StateView>, l2: &L2Cont
         return Ok(msg.id.clone());
     }
 
-    // Unowned evidence names no author; the domain it proves stands in
-    // (see `effective_owner_ref`).
-    if is_evidence_path(&msg.path) && matches!(msg.action, Action::Post) && msg.owner.is_none() {
-        return Ok(msg.id.clone());
-    }
-
     // The declared owner the signer was authorized against (step 2.5) is a
     // named identity the author controls; it stands in for an author with no
     // attribution and no name record of its own.
@@ -675,13 +669,6 @@ pub fn effective_owner_ref(msg: &Message) -> Result<String, String> {
         creator.as_str().to_string()
     } else if is_name_claim_path(&msg.path) && matches!(msg.action, Action::Post) {
         msg.id.as_str().to_string()
-    } else if is_evidence_path(&msg.path) && matches!(msg.action, Action::Post) {
-        // The second self-certifying form: `/sys/dnssec/<domain>` evidence,
-        // which any signer may post because the payload proves itself
-        // (Attribution Spec, self-authorizing evidence). Its owner is the
-        // domain it is evidence for. `validate_message` admits it only when
-        // the payload is valid evidence for that domain.
-        msg.id.as_str().to_string()
     } else {
         return Err("no owner: a write must name an Owner or Creator that is a name or an email (no signer-key fallback)".to_string());
     };
@@ -797,34 +784,7 @@ pub fn validate_message(
             && is_name_claim_path(&msg.path)
             && matches!(msg.action, Action::Post)
             && matches!(state.get_object(&msg.path, &msg.id), Ok(None));
-        // Unowned evidence is self-certifying too, but only on its merits:
-        // the payload must be valid evidence for the domain it is named
-        // after, at this block's inclusion time. Without this the daemon's
-        // own write-time refresh (a throwaway key, no identity) is refused
-        // and no attributed write can follow it.
-        let self_certifying_evidence =
-            msg.owner.is_none() && msg.creator.is_none() && is_evidence_path(&msg.path) && matches!(msg.action, Action::Post);
-        if self_certifying_evidence {
-            // Valid means: the chain verifies under the anchors in force,
-            // and its RRSIG window contains the inclusion time.
-            let valid = match (msg.payload.as_deref(), l2.inclusion_time) {
-                (Some(proof), Some(t)) => {
-                    sbo_core::attribution::verify_dnssec_proof_for_domain_with_anchors(proof, msg.id.as_str(), &l2.anchors, Some(t))
-                        .is_ok_and(|(inception, expiration)| inception <= t && t <= expiration)
-                }
-                _ => false,
-            };
-            if !valid {
-                return ValidationResult::Invalid {
-                    stage: ValidationStage::Attribution,
-                    reason: format!(
-                        "unowned write to /sys/dnssec/{} is not valid evidence for that domain at this block's time",
-                        msg.id.as_str()
-                    ),
-                };
-            }
-        }
-        if !self_certifying_claim && !self_certifying_evidence {
+        if !self_certifying_claim {
             if let Err(reason) = l2_authorize(msg, state, l2, &effective_owner) {
                 return ValidationResult::Invalid {
                     stage: ValidationStage::Attribution,
@@ -1200,11 +1160,6 @@ fn is_name_claim_path(path: &SboPath) -> bool {
     path.to_string().starts_with("/sys/names/")
 }
 
-/// `/sys/dnssec/`, where an object's id is the domain it is evidence for.
-fn is_evidence_path(path: &SboPath) -> bool {
-    path.to_string() == "/sys/dnssec/"
-}
-
 /// Validate a name claim. Uniqueness is now the general `(path, id)` rule (a
 /// point lookup, no per-creator scan); what remains name-specific is the
 /// authorization: a new claim on a primary-domain repo must control the mapped
@@ -1230,6 +1185,17 @@ fn validate_name_claim(
     };
 
     let claimed_name = msg.id.as_str().to_string();
+
+    // A record whose identity token says a domain certified it is checked
+    // against that domain's key, always (the schema stage cannot: it has no
+    // state). `certified` is true when the repository's own domain signed
+    // this key as `<name>@<domain>`.
+    let certified = match domain_certified_claim(msg, state) {
+        Ok(c) => c,
+        Err(reason) => {
+            return ValidationResult::Invalid { stage: ValidationStage::Attribution, reason };
+        }
+    };
 
     if let Some(existing_obj) = existing {
         // Name already claimed - the updater must be the current controller.
@@ -1260,7 +1226,13 @@ fn validate_name_claim(
         // global first-valid-write-wins uniqueness rule: policy makes the slot
         // claimable only by the rightful email; uniqueness makes the first valid
         // claim final. Off a primary-domain repo name claims remain first-come.
-        if let Some(domain) = primary_domain(state) {
+        //
+        // Control is shown in one of two ways: the signer is attributed to
+        // that email (browserid), or the repository's domain key certified
+        // the signer's key as that identity. The second is the rule the
+        // genesis applies to `sys`, and it is how an operator names a
+        // machine key (a node, the checkpoint authority).
+        if let Some(domain) = primary_domain(state).filter(|_| !certified) {
             let email = format!("{}@{}", claimed_name, domain);
             if let Err(reason) = l2_authorize(msg, state, l2, &email) {
                 return ValidationResult::Invalid {
@@ -1283,6 +1255,52 @@ fn validate_name_claim(
     }
 
     ValidationResult::Valid { creator: claimed_name }
+}
+
+/// Whether a name record is certified by this repository's domain.
+///
+/// `Ok(false)`: the identity token is self-signed (or the record is not an
+/// `identity.v1`). `Ok(true)`: the token's issuer is `domain:<d>`, `<d>` is
+/// the repository's primary domain, the token verifies under the key in
+/// `/sys/domains/<d>`, and its subject is `<name>@<d>` for the name being
+/// written. `Err`: the token claims a domain's certification and any of that
+/// fails. A token certified by some other domain is never accepted: nothing
+/// on this repository vouches for that domain's key.
+fn domain_certified_claim(msg: &Message, state: &dyn StateView) -> Result<bool, String> {
+    if msg.content_schema.as_deref() != Some("identity.v1") {
+        return Ok(false);
+    }
+    let Some(token) = msg.payload.as_deref().and_then(|p| std::str::from_utf8(p).ok()) else {
+        return Ok(false);
+    };
+    let Ok(claims) = sbo_core::jwt::decode_identity_claims(token) else {
+        return Ok(false); // the schema stage refuses it
+    };
+    let Some(issuer_domain) = claims.iss.strip_prefix("domain:") else {
+        return Ok(false);
+    };
+    let name = msg.id.as_str();
+    let domain = primary_domain(state)
+        .filter(|d| d == issuer_domain)
+        .ok_or_else(|| format!("Name '{name}': its identity is certified by {issuer_domain}, which is not this repository's domain"))?;
+    let domain_path = SboPath::parse("/sys/domains/").map_err(|e| e.to_string())?;
+    let domain_id = Id::new(&domain).map_err(|e| e.to_string())?;
+    let record = state
+        .get_object(&domain_path, &domain_id)
+        .map_err(|e| format!("Name '{name}': cannot read /sys/domains/{domain}: {e}"))?
+        .ok_or_else(|| format!("Name '{name}': no /sys/domains/{domain} record"))?;
+    let domain_key = std::str::from_utf8(&record.payload)
+        .ok()
+        .and_then(|t| sbo_core::jwt::verify_domain(t).ok())
+        .and_then(|c| sbo_core::crypto::PublicKey::parse(&c.public_key).ok())
+        .ok_or_else(|| format!("Name '{name}': /sys/domains/{domain} holds no usable key"))?;
+    let verified = sbo_core::jwt::verify_domain_certified_identity(token, &domain_key)
+        .map_err(|e| format!("Name '{name}': its identity is not signed by {domain}'s key: {e}"))?;
+    let expected = format!("{name}@{domain}");
+    if verified.sub != expected {
+        return Err(format!("Name '{name}': its identity is certified for '{}', not '{expected}'", verified.sub));
+    }
+    Ok(true)
 }
 
 /// Validate a transfer action

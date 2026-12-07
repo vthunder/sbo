@@ -213,6 +213,39 @@ These are ordinary `sys`-signed objects (authorized by the `sys` key under the r
 
 ---
 
+## Setting up a repository
+
+The genesis prefix establishes `sys` and the root policy and nothing else.
+What a working repository needs beyond that is a **setup batch**: ordinary
+writes, judged by the root policy, in the genesis submission after
+`/sys/policies/root` or in a later one.
+
+1. **Trust anchors** (above), signed by `sys`.
+2. **Machine names.** A node writes on its own account in two cases: the
+   DNSSEC evidence refresh it posts ahead of a client's write, and the
+   checkpoints of a checkpoint authority. Every write names an owner, so each
+   such key needs a name under `/sys/names/`:
+   - **Mode B.** The operator certifies the key with the domain key
+     (`identity.v1`, `iss: "domain:<domain>"`, `sub: "<name>@<domain>"`), and
+     the machine key posts that record at `/sys/names/<name>`
+     ([Authorization Specification](./SBO%20Authorization%20Specification.md#name-claim-anti-hijack-primary-domain-repos)).
+     A key the operator has not named cannot claim one.
+   - **Mode A.** Names are first-come: the machine key posts a self-signed
+     record. A node can do this itself the first time it needs to write.
+3. **Grants for those names**, in the root policy: `/sys/dnssec/**` is open to
+   any identity under the `dnssec_proof` restriction; `/sys/checkpoints/**` is
+   granted to the checkpoint authority's key.
+4. Whatever the application needs (collections, communities, listings).
+
+Adding a machine later is step 2 for one key. Removing one is a delete of its
+name record by `sys`.
+
+A node with no name on a repository cannot refresh evidence there. Its
+clients carry the evidence inline in their own writes, or use a node that has
+a name.
+
+---
+
 ## Genesis Validation
 
 ### Bootstrap Window

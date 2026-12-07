@@ -380,10 +380,24 @@ On a repository authoritative for a primary domain `D`, a local name `<local>`
 governs the identity `<local>@D` (the [Sovereignty
 Upgrade](./SBO%20Identity%20Specification.md#sovereignty-upgrade-email--key-over-time)).
 **Creating** `/sys/names/<local>` therefore MUST be authorized as `<local>@D`:
-`authorize` is run with `owner = "<local>@D"`. The first claim is satisfied by
-browserid attribution to that email; a later key rotation by the already-pinned
-key (the email resolves through the existing record). Off a primary-domain repo,
-or before the root policy exists (genesis), name claims are first-come.
+`authorize` is run with `owner = "<local>@D"`. The first claim is satisfied in
+one of two ways:
+
+- browserid attribution to that email; or
+- a **domain-certified record**: the claim's `identity.v1` token has
+  `iss: "domain:D"` and `sub: "<local>@D"`, names the claim's own signing key,
+  and verifies under the key in `/sys/domains/D`. This is the rule the genesis
+  applies to `sys` ([Genesis Specification](./SBO%20Genesis%20Specification.md#mode-b-validation)),
+  after genesis. It is how an operator names a machine key (a node, the
+  checkpoint authority): see [Setting up a repository](./SBO%20Genesis%20Specification.md#setting-up-a-repository).
+
+A later key rotation is by the already-pinned key (the email resolves through
+the existing record). Off a primary-domain repo name claims are first-come.
+
+An `identity.v1` token with `iss: "domain:<d>"` is verified wherever it is
+written: `<d>` MUST be the repository's primary domain and the token MUST
+verify under that domain's key. A repository with no primary domain accepts no
+such token.
 
 "First-come" here is the **global `(path, id)` first-valid-write-wins** invariant
 (see [State Commitment](./SBO%20State%20Commitment%20Specification.md#slot-occupancy-and-create-race-resolution)):

@@ -25,6 +25,14 @@ app_id = 9530             # the app id a submission is for when none is named
 or `SBO_LOCAL_CHAIN=/path/to/chain` in the environment. `[light_client]` and
 `[rpc]` are ignored.
 
+To accept writes from email identities the node needs its own key, as on any
+chain (Genesis Specification, Setting up a repository):
+
+```toml
+[node]
+key_file = "/path/to/node-key.json"   # {"secret_key": "<hex seed>"}, mode 0600
+```
+
 ```sh
 sbo-daemon --config config.toml local-chain head
 sbo-daemon --config config.toml local-chain submit --app-id 9530 genesis.wire

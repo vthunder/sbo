@@ -10,10 +10,11 @@
 //! browserid-pay's `dsp-genesis dnssec-refresh`, …). This module is that
 //! logic, once, inside `/v1/submit`.
 //!
-//! The refresh object is what those clients posted: a `dnssec.v2` object at
-//! `/sys/dnssec/<domain>` signed by a throwaway key — self-authorizing (the
-//! evidence validates against the pinned root or attester keys; the `/sys/dnssec/**` policy
-//! grants create/update to any signer), so no identity is involved.
+//! The refresh object is a `dnssec.v2` object at `/sys/dnssec/<domain>`,
+//! signed by this node's key and owned by the node's name on the repository
+//! ([`node_writer`]). The `/sys/dnssec/**` policy grants create/update to any
+//! identity and requires the payload to be valid evidence, so the node needs
+//! a name and nothing more.
 
 use sbo_core::crypto::SigningKey;
 use sbo_core::message::Message;
@@ -123,17 +124,57 @@ pub fn is_fresh(state: &dyn StateView, domain: &str, deadline: i64) -> bool {
     on_chain_window(state, domain).is_some_and(|(_, exp)| exp >= deadline)
 }
 
-/// The refresh write: `/sys/dnssec/<domain>` = `proof`, throwaway-signed.
-pub fn refresh_wire(domain: &str, proof: Vec<u8>) -> Vec<u8> {
-    let throwaway = SigningKey::generate();
+/// A node key and the name it writes as on one repository.
+pub struct NodeWriter<'a> {
+    pub key: &'a SigningKey,
+    pub name: String,
+    /// The node's own name claim, to post first, when it holds no name yet
+    /// and the repository lets it claim one.
+    pub claim: Option<Vec<u8>>,
+}
+
+/// The name a self-signed repository's node claims when none is configured.
+pub fn default_node_name(key: &SigningKey) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(key.public_key().to_string().as_bytes());
+    format!("node-{}", hex::encode(&digest[..6]))
+}
+
+/// How this node writes on the repository behind `state`.
+///
+/// - Its key already holds a name there: that name.
+/// - No name, self-signed repository (names are first-come): `preferred`,
+///   with the self-signed claim to post first.
+/// - No name, domain-certified repository: an error. Only the operator can
+///   name a key there, with a record certified by the domain key.
+pub fn node_writer<'a>(state: &dyn StateView, key: &'a SigningKey, preferred: Option<&str>) -> Result<NodeWriter<'a>, String> {
+    let pubkey = key.public_key().to_string();
+    if let Some(name) = state.get_name_for_pubkey(&pubkey).map_err(|e| format!("name lookup: {e}"))? {
+        return Ok(NodeWriter { key, name, claim: None });
+    }
+    if let Some(domain) = crate::validate::primary_domain(state) {
+        return Err(format!(
+            "this node's key holds no name on this repository, and names here belong to {domain}: \
+             the operator must post a /sys/names/<name> record for it, certified by the domain key"
+        ));
+    }
+    let name = preferred.map(str::to_string).unwrap_or_else(|| default_node_name(key));
+    let token = sbo_core::jwt::create_self_signed_identity(key, &name, None).map_err(|e| format!("node name claim: {e}"))?;
+    let claim = signed_object(key, "/sys/names/", &name, "identity.v1", "application/jwt", token.into_bytes(), None, None, None);
+    Ok(NodeWriter { key, name, claim: Some(claim) })
+}
+
+/// The refresh write: `/sys/dnssec/<domain>` = `proof`, signed by the node
+/// and owned by its name.
+pub fn refresh_wire(node: &NodeWriter<'_>, domain: &str, proof: Vec<u8>) -> Vec<u8> {
     signed_object(
-        &throwaway,
+        node.key,
         "/sys/dnssec/",
         domain,
         "dnssec.v2",
         "application/json",
         proof,
-        None,
+        Some(&node.name),
         None,
         None,
     )
@@ -167,11 +208,11 @@ pub fn stale_issuers(state: &dyn StateView, issuers: &[String], deadline: i64) -
 /// Capture a proof and build the refresh write for each stale issuer, in
 /// order. A capture failure is an error: the write would be unattributed
 /// anyway, and a silent gap is exactly what this exists to end.
-pub async fn build_refreshes(stale: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub async fn build_refreshes(node: &NodeWriter<'_>, stale: &[String]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
     for d in stale {
         let proof = capture(d).await?;
-        out.push((d.clone(), refresh_wire(d, proof)));
+        out.push((d.clone(), refresh_wire(node, d, proof)));
     }
     Ok(out)
 }
@@ -269,15 +310,19 @@ mod tests {
     }
 
     #[test]
-    fn refresh_wire_is_a_self_authorizing_dnssec_object() {
-        let wire = refresh_wire("example.org", b"proof-bytes".to_vec());
+    fn refresh_wire_is_a_dnssec_object_owned_by_the_node() {
+        let key = SigningKey::generate();
+        let node = NodeWriter { key: &key, name: "sys-node".into(), claim: None };
+        let wire = refresh_wire(&node, "example.org", b"proof-bytes".to_vec());
         let msgs = sbo_core::wire::parse_batch(&wire).unwrap();
         assert_eq!(msgs.len(), 1);
         let m = &msgs[0];
         assert_eq!(m.path.to_string(), "/sys/dnssec/");
         assert_eq!(m.id.as_str(), "example.org");
         assert_eq!(m.content_schema.as_deref(), Some("dnssec.v2"));
-        assert!(m.auth_cert.is_none() && m.owner.is_none());
+        assert!(m.auth_cert.is_none());
+        assert_eq!(m.owner.as_ref().map(|o| o.as_str()), Some("sys-node"));
+        assert_eq!(m.signing_key, key.public_key());
         assert_eq!(m.payload.as_deref(), Some(&b"proof-bytes"[..]));
     }
 }

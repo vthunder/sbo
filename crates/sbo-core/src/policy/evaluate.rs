@@ -309,7 +309,16 @@ fn check_dnssec_proof(message: &Message, dnssec: Option<&DnssecContext>) -> Opti
         None => (&default_anchors, None),
     };
     match crate::attribution::verify_dnssec_proof_for_domain_with_anchors(payload, domain, anchors, at) {
-        Ok(_window) => None,
+        // Valid evidence at the inclusion time: the chain's RRSIG window
+        // contains it (Authorization Spec, DNSSEC Evidence, condition 1).
+        // With no inclusion time the window cannot be judged here; the
+        // attribution that later uses the evidence judges it then.
+        Ok((inception, expiration)) => match at {
+            Some(t) if t < inception || t > expiration => Some(format!(
+                "dnssec_proof: proof for '{domain}' is outside its validity window at this block's time ({inception}..{expiration}, now {t})"
+            )),
+            _ => None,
+        },
         Err(e) => Some(format!("dnssec_proof: invalid proof for '{}': {}", domain, e)),
     }
 }
