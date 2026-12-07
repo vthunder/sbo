@@ -1,9 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "crates/sbo-zkvm/methods"]
-# excluded from the workspace so `cargo test --workspace` does not build its
-# (un-vendored) upstream test suite.
-exclude = ["vendor/dnssec-prover"]
 
 # `default-members` is what a bare `cargo build`/`cargo test` (no `-p`) operates
 # on. It excludes the RISC Zero crates (`sbo-zkvm` and its `methods` guest),

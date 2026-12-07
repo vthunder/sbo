@@ -13,7 +13,7 @@
 //!    certified public key to equal the SBO `public_key` argument.
 //! 2. Validate `auth_evidence` as an RFC 9102 DNSSEC proof, anchored to the
 //!    IANA root KSK, fully offline. Extract the validated
-//!    `_browserid.<iss>` TXT record (→ the provider's Ed25519 key) and the
+//!    `_browserid.<iss>` TXT record (→ the provider's key hashes) and the
 //!    proof's RRSig validity window.
 //! 3. Check `inclusion_time` lies within BOTH the proof's RRSig window AND the
 //!    cert `[iat, exp]`.
@@ -76,6 +76,24 @@ impl RootKsk {
         t >= self.valid_from && self.valid_until.is_none_or(|u| t <= u)
     }
 
+    /// The history entry for an attester's typed key, in force for all time.
+    /// `None` unless the key is `mldsa44`.
+    pub fn for_attester_key(key: &PublicKey) -> Option<Self> {
+        use base64::Engine as _;
+        if key.algorithm() != browserid_core::Algorithm::MlDsa44 {
+            return None;
+        }
+        let name: Name = ".".try_into().ok()?;
+        let dnskey = DnsKey { name, flags: 257, protocol: 3, alg: DNSSEC_ALG_MLDSA44, pubkey: key.raw().to_vec() };
+        Some(Self {
+            key_tag: dnskey.key_tag(),
+            algorithm: DNSSEC_ALG_MLDSA44,
+            public_key: base64::engine::general_purpose::STANDARD.encode(&dnskey.pubkey),
+            valid_from: i64::MIN,
+            valid_until: None,
+        })
+    }
+
     /// The DS record (SHA-256, KSK flags 257, protocol 3) this key anchors, or
     /// `None` if the key does not decode or its computed tag disagrees with the
     /// declared one (a malformed history entry never anchors anything).
@@ -97,6 +115,14 @@ impl RootKsk {
         Some(DS { name, key_tag: self.key_tag, alg: self.algorithm, digest_type: 2, digest: ctx.finalize().to_vec() })
     }
 }
+
+/// DNSSEC algorithm 18, ML-DSA-44.
+pub const DNSSEC_ALG_MLDSA44: u8 = 18;
+
+/// The bar of this protocol version (browserid v2 §3.3): what a verifier
+/// applies where a repository has pinned no `/sys/trust/dnssec-bar` yet, which
+/// is only ever the genesis submission.
+pub const PROTOCOL_BAR: &[u8] = &[DNSSEC_ALG_MLDSA44];
 
 /// Pinned trust anchors corresponding to `/sys/trust/dns-root` and
 /// `/sys/trust/brokers`.
@@ -137,6 +163,24 @@ impl TrustAnchors {
     /// IANA anchors).
     pub fn with_brokers(brokers: Vec<String>) -> Self {
         Self { brokers, ..Self::default() }
+    }
+
+    /// The anchors a verifier holds before a repository has pinned any: the
+    /// protocol's bar ([`PROTOCOL_BAR`]) and the attester keys the verifier
+    /// is configured with. Used for the genesis submission only (Genesis
+    /// Spec, Mode B): its evidence is judged before `/sys/trust/*` exists.
+    /// Anchors already pinned are kept.
+    pub fn with_a_priori(mut self, attester_keys: &[PublicKey]) -> Self {
+        if self.bar.is_none() {
+            self.bar = Some(vec![BarEntry { algorithms: PROTOCOL_BAR.to_vec(), valid_from: i64::MIN }]);
+        }
+        if self.attester_keys.is_none() {
+            let keys: Vec<RootKsk> = attester_keys.iter().filter_map(RootKsk::for_attester_key).collect();
+            if !keys.is_empty() {
+                self.attester_keys = Some(keys);
+            }
+        }
+        self
     }
 
     /// Pin an attester key history (the parsed `attester.v1` payload).

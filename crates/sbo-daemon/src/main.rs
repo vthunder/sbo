@@ -2606,7 +2606,8 @@ async fn handle_request(req: Request, state: Arc<RwLock<DaemonState>>) -> Respon
             // (Genesis Spec §Genesis Validation) or no node will ever apply it.
             match sbo_core::wire::parse_batch(&genesis_data) {
                 Ok(msgs) => {
-                    if let Err(e) = sbo_core::Genesis::validate(&msgs) {
+                    let anchors = sbo_daemon::validate::genesis_anchors(&sbo_core::attribution::TrustAnchors::default());
+                    if let Err(e) = sbo_core::Genesis::validate_at(&msgs, None, &anchors) {
                         return Response::error(format!("Genesis batch is not a valid genesis: {e}"));
                     }
                 }

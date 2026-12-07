@@ -40,7 +40,7 @@ pub fn envelope(path: &str, id: &str, payload: Vec<u8>, seed: u8) -> Message {
         id: Id::new(id).unwrap(),
         object_type: ObjectType::Object,
         signing_key: k.public_key(),
-        signature: Signature([0u8; 64]),
+        signature: Signature::unsigned(),
         content_type: Some("application/json".into()),
         content_hash: Some(ContentHash::sha256(&payload)),
         payload: Some(payload),
@@ -65,7 +65,7 @@ pub struct Fixture {
     pub idp: KeyPair,
     pub access: KeyPair,
     pub config: KeyPair,
-    /// `ed25519:<hex>` form of the access key (the SBO `Public-Key`).
+    /// On-chain (`mldsa44:<hex>`) form of the access key (the SBO `Public-Key`).
     pub access_key_sbo: String,
     pub presentation: String,
 }
@@ -85,7 +85,7 @@ pub fn fixture() -> &'static Fixture {
         let assertion = Assertion::create(AUD, year, &access).unwrap();
         let pres = AccessPresentation { access_cert, assertion, warrant, config_cert };
         Fixture {
-            access_key_sbo: format!("ed25519:{}", hex::encode(access.public_key().as_bytes())),
+            access_key_sbo: access.public_key().to_chain(),
             presentation: pres.encode(),
             idp,
             access,

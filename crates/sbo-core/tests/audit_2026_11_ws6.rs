@@ -144,8 +144,8 @@ fn d2_uppercase_hex_is_rejected() {
     let key = SigningKey::generate();
     let msg = signed(&key, b"{}");
     let bytes = wire::serialize(&msg);
-    let pk = key.public_key().to_string(); // ed25519:<hex>
-    let pk_upper = format!("ed25519:{}", pk["ed25519:".len()..].to_uppercase());
+    let pk = key.public_key().to_string(); // mldsa44:<hex>
+    let pk_upper = format!("mldsa44:{}", pk["mldsa44:".len()..].to_uppercase());
     let b = replace_line(&bytes, &format!("Public-Key: {pk}\n"), &format!("Public-Key: {pk_upper}\n"));
     assert!(!accepts(&b), "uppercase Public-Key hex was accepted");
 

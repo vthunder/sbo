@@ -6,7 +6,7 @@ license: CC-BY-4.0
 
 # SBO State Commitment Specification
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 Draft
@@ -472,7 +472,7 @@ A checkpoint is an ordinary signed on-chain write to `/sys/checkpoints/`, so gen
 ### Checkpoint Object
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /sys/checkpoints/
 ID: block-12345

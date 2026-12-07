@@ -6,13 +6,14 @@ license: CC-BY-4.0
 
 # SBO Wire Format Specification
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 Draft
 
 ## Changelog
 
+- **v0.6 (2026-12, typed keys)**: Ed25519 removed. Signature algorithms are `mldsa44` and `rsa3072-pss-sha256`; keys and signatures have the length their algorithm fixes. `MAX_HEADER_BLOCK_BYTES` raised to 128 KiB. `SBO-Version: 0.6`; a v0.6 parser rejects `0.5`, and repositories start from a new genesis.
 - **v0.5 (2026-11, audit)**: Batch submissions are per-message with strict order and state threading (no atomicity). `Auth-Warrant` removed (never a header; the warrant lives in the `Auth-Cert` presentation). Signing content is the received header block minus `Signature`; unknown headers are valid iff signed and placed after the modelled headers; consumers never reserialize; `Critical` header; `X-` prefix for experimental headers. `ed25519`/`sha256` REQUIRED, `secp256k1`/`keccak256` reserved. Encoding rules restated as MUST-reject. Size bounds on `Content-Length`, the header block and the submission.
 
 ## Overview
@@ -125,7 +126,7 @@ function parse_batch(data: bytes) -> List[Message]:
 |-------|-----------------|------------|
 | `MAX_MESSAGE_BYTES` | 2 MiB (2,097,152 bytes) | One message: header block + payload. `Content-Length` MUST NOT exceed it. |
 | `MAX_SUBMISSION_BYTES` | 4 MiB (4,194,304 bytes) | One DA submission after any transport decoding (e.g. gzip inflation). |
-| `MAX_HEADER_BLOCK_BYTES` | 64 KiB (65,536 bytes) | The header block of one message. |
+| `MAX_HEADER_BLOCK_BYTES` | 128 KiB (131,072 bytes) | The header block of one message. |
 
 A DA layer's own submission limit, where lower, governs. Every length computation in a parser MUST be checked arithmetic: a `Content-Length` larger than the bytes remaining, a submission larger than `MAX_SUBMISSION_BYTES`, or an inflated size past the bound is a parse failure, never a wrap-around, an allocation of the declared size, or a panic. A parser is a total function over untrusted bytes: it returns either a message list or a rejection.
 
@@ -147,7 +148,7 @@ Submissions from different DA transactions are ordered by DA layer sequencing. T
 ### Example: Genesis Batch
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /sys/names/
 ID: sys
@@ -155,10 +156,10 @@ Type: object
 Content-Type: application/json
 Content-Length: 89
 Content-Hash: sha256:...
-Public-Key: ed25519:...
+Public-Key: mldsa44:...
 Signature: ...
 
-{"public_key":"ed25519:...","display_name":"System"}SBO-Version: 0.5
+{"public_key":"mldsa44:...","display_name":"System"}SBO-Version: 0.6
 Action: post
 Path: /sys/policies/
 ID: root
@@ -166,7 +167,7 @@ Type: object
 Content-Type: application/json
 Content-Length: 166
 Content-Hash: sha256:...
-Public-Key: ed25519:...
+Public-Key: mldsa44:...
 Signature: ...
 
 {"grants":[{"to":"*","can":["create"],"on":"/sys/names/"},...]}
@@ -184,7 +185,7 @@ All messages MUST include these headers in this exact order:
 
 | Header | Format | Description |
 |--------|--------|-------------|
-| `SBO-Version` | `0.5` | Wire format version |
+| `SBO-Version` | `0.6` | Wire format version |
 | `Action` | enum | One of: `post`, `transfer`, `delete`, `import` |
 | `Path` | string | Collection path with trailing slash (e.g., `/art/`) |
 | `ID` | string | Object identifier |
@@ -303,10 +304,13 @@ algorithm:value
 
 ### Signature Algorithms
 
-| Identifier | Status | Curve | Signing Hash | Key Size | Signature Size |
-|------------|--------|-------|--------------|----------|----------------|
-| `ed25519` | **REQUIRED** | Ed25519 | SHA-512 (built-in) | 32 bytes | 64 bytes |
-| `secp256k1` | Reserved | secp256k1 | SHA-256 | 33 bytes (compressed) | 64 bytes (r‖s) |
+| Identifier | Status | Scheme | Key Size | Signature Size |
+|------------|--------|--------|----------|----------------|
+| `mldsa44` | **REQUIRED** | ML-DSA-44 (FIPS 204), pure, empty context | 1312 bytes | 2420 bytes |
+| `rsa3072-pss-sha256` | **REQUIRED** | RSASSA-PSS, SHA-256, MGF1-SHA-256, 32-byte salt, 3072-bit modulus, exponent 65537 | 384 bytes (modulus, big-endian) | 384 bytes |
+| `secp256k1` | Reserved | secp256k1 ECDSA over SHA-256 | 33 bytes (compressed) | 64 bytes (r‖s) |
+
+A key here and a browserid typed key `<identifier>:<base64url>` are the same key when the identifier and the bytes are equal. A **key hash** (`sha256:<base64url>`) is always computed over the base64url form.
 
 ### Hash Algorithms
 
@@ -315,7 +319,7 @@ algorithm:value
 | `sha256` | **REQUIRED** | SHA-256 | 32 bytes |
 | `keccak256` | Reserved | Keccak-256 | 32 bytes |
 
-`ed25519` and `sha256` are the only algorithms a conforming implementation MUST support, and the only ones valid on the wire in SBO Protocol v0.5. `secp256k1` and `keccak256` are **reserved** identifiers: their encoding is fixed here so a future version can enable them without ambiguity, but a message that uses them today is invalid (Validation Rule 11). Ed25519 verification MUST reject non-canonical scalars (`S ≥ L`).
+`mldsa44`, `rsa3072-pss-sha256` and `sha256` are the only algorithms a conforming implementation MUST support, and the only ones valid on the wire in SBO Protocol v0.6. `ed25519` is removed and is an unknown prefix. `secp256k1` and `keccak256` are **reserved** identifiers: their encoding is fixed here so a future version can enable them without ambiguity, but a message that uses them today is invalid (Validation Rule 11).
 
 ### Encoding Rules
 
@@ -323,9 +327,10 @@ algorithm:value
 |---------|--------|
 | Hex encoding | Lowercase, no `0x` prefix. Uppercase or mixed-case hex is invalid. |
 | Integers (`Content-Length`) | Canonical decimal: ASCII digits only, no sign, no leading zeros (`0` alone is the only value that starts with `0`), no whitespace. |
-| ed25519 public key | Raw public key (32 bytes = 64 hex chars) |
+| `mldsa44` public key | Raw public key (1312 bytes = 2624 hex chars) |
+| `rsa3072-pss-sha256` public key | The modulus, big-endian, exactly 3072 bits (384 bytes = 768 hex chars) |
 | secp256k1 public key (reserved) | SEC1 compressed (33 bytes = 66 hex chars) |
-| Signatures | Raw bytes (64 bytes = 128 hex chars) |
+| Signatures | Raw bytes, bare hex, of exactly the length the `Public-Key` algorithm fixes (2420 or 384 bytes) |
 | Hashes | Raw bytes (32 bytes = 64 hex chars) |
 
 These are MUST-reject rules, not formatting advice: a value that is not in the stated form makes the message invalid (Validation Rules 10 and 12). Accepting `+5`, `007` or uppercase hex would let two byte strings carry one meaning, which breaks the one-hash-per-message property that `object_hash` depends on.
@@ -334,9 +339,9 @@ These are MUST-reject rules, not formatting advice: a value that is not in the s
 
 ```
 Content-Hash: sha256:7d0a4b3c8f2e1d6a5b9c4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b
-Public-Key: ed25519:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
+Public-Key: mldsa44:a1b2c3d4...  (2624 hex chars)
 Signature: 1a2b3c4d5e6f...  (no prefix, algorithm from Public-Key)
-Public-Key: secp256k1:02a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9a   (reserved form; invalid in v0.5)
+Public-Key: secp256k1:02a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9a   (reserved form; invalid in v0.6)
 ```
 
 ---
@@ -363,11 +368,11 @@ function compute_signature(message, private_key):
             block += header + ": " + message.headers[header] + "\n"
     block += "\n"  # Blank line
 
-    # 2. Sign the bytes (Ed25519 hashes internally)
-    return ed25519_sign(private_key, block.as_bytes())
+    # 2. Sign the bytes with the key's algorithm (both hash internally)
+    return sign(private_key, block.as_bytes())
 ```
 
-(The reserved `secp256k1` form would sign `sha256(block)` with ECDSA; it is not valid in v0.5.)
+(The reserved `secp256k1` form would sign `sha256(block)` with ECDSA; it is not valid in v0.6.)
 
 ### Verification Algorithm
 
@@ -482,7 +487,7 @@ Common relationship types:
 ### Message
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /art/
 ID: sunset-1
@@ -490,8 +495,8 @@ Type: object
 Content-Type: application/json
 Content-Length: 42
 Content-Hash: sha256:3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b
-Public-Key: ed25519:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
-Signature: 1a2b3c4d5e6f70819203a4b5c6d7e8f901a2b3c4d5e6f70819203a4b5c6d7e8f901a2b3c4d5e6f70819203a4b5c6d7e8f901a2b3c4d5e6f70819203a4b5c6d7e8f9
+Public-Key: mldsa44:a1b2c3d4...
+Signature: 1a2b3c4d...
 
 {"name":"Sunset #1","artist":"alice"}
 ```
@@ -514,7 +519,7 @@ sha256('{"name":"Sunset #1","artist":"alice"}')
 All bytes from `SBO-Version` through the blank line, excluding `Signature`:
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /art/
 ID: sunset-1
@@ -522,7 +527,7 @@ Type: object
 Content-Type: application/json
 Content-Length: 42
 Content-Hash: sha256:3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b
-Public-Key: ed25519:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
+Public-Key: mldsa44:a1b2c3d4...
 
 ```
 
@@ -543,8 +548,8 @@ A message is **invalid** and MUST be rejected if:
 7. Unknown `SBO-Version` (forward compatibility)
 8. `Action` is not a known value
 9. `Type` is not `object` or `collection`
-10. Hex values contain non-hex characters, uppercase characters, or wrong length
-11. Algorithm prefix is unknown, reserved (`secp256k1`, `keccak256`) or otherwise unsupported
+10. Hex values contain non-hex characters, uppercase characters, or wrong length. A `Public-Key` and a `Signature` each have exactly the length the `Public-Key` algorithm fixes; an RSA modulus that is not exactly 3072 bits is invalid
+11. Algorithm prefix is unknown (including the removed `ed25519`), reserved (`secp256k1`, `keccak256`) or otherwise unsupported
 12. `Content-Length` (or any integer-valued header) is not in canonical decimal form (`+5`, `007`, ` 5`, empty)
 13. `Content-Length` exceeds `MAX_MESSAGE_BYTES` or the bytes remaining in the submission, the header block exceeds `MAX_HEADER_BLOCK_BYTES`, or the submission exceeds `MAX_SUBMISSION_BYTES`
 14. A header name appears more than once
@@ -575,7 +580,7 @@ See `test-vectors/wire-format-v0.1.json` for canonical test cases including:
 - Minimal valid message
 - Message with all optional headers
 - Each action type (post, move, transfer, delete)
-- `ed25519` signatures and `sha256` hashes; reserved `secp256k1`/`keccak256` prefixes rejected
+- `mldsa44` and `rsa3072-pss-sha256` signatures and `sha256` hashes; removed `ed25519` and reserved `secp256k1`/`keccak256` prefixes rejected
 - Non-canonical integers and uppercase hex rejected; unsigned unknown headers rejected; signed `X-` headers accepted
 - Edge cases (empty payload, unicode in headers, max sizes)
 

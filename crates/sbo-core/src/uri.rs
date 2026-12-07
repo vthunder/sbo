@@ -321,7 +321,7 @@ impl SboRawUri {
 
     /// Always `None`: `creator` is an object attribute, not an addressing
     /// element (URI spec §Object references), and `:` is an ordinary id
-    /// character (`role:moderator`, `ed25519:…`). Kept so callers that used to
+    /// character (`role:moderator`, `mldsa44:…`). Kept so callers that used to
     /// read a `creator:` prefix see nothing rather than a mis-split id
     /// (audit 2026-11 D14 / Q37).
     pub fn creator(&self) -> Option<&str> {

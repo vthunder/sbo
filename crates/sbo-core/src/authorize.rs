@@ -514,7 +514,7 @@ mod tests {
             grantee: email.to_string(),
             grantor: email.to_string(),
             holder: Holder::new("svc.sbo").unwrap(),
-            key: "ed25519:00".to_string(),
+            key: "mldsa44:00".to_string(),
             scopes: scopes.clone(),
             issuer: "example.com".to_string(),
             grantee_issuer: "example.com".to_string(),

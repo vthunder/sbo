@@ -34,7 +34,7 @@ and a browser SPA) that depends on these crates as a pinned git dependency.
 | Crate | Description |
 |-------|-------------|
 | `sbo-core` | Core library (wire format, validation, state, policy, keyring, DNS, genesis presets) |
-| `sbo-crypto` | Cryptographic primitives (ed25519, sha256, sparse trie) |
+| `sbo-crypto` | Cryptographic primitives (sha256, sparse trie) |
 | `sbo-types` | Shared type definitions |
 | `sbo-rpc` | Avail RPC client (block/header fetch, decoding) |
 | `sbo-avail` | Avail DA layer integration |

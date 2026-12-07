@@ -6,7 +6,7 @@ license: CC-BY-4.0
 
 # SBO — Simple Blockchain Objects
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 Draft
@@ -41,7 +41,7 @@ An object's **identity in state is `(path, id)`, globally unique** — at most o
 
 IDs, path segments, and creator names share the same syntax rules:
 
-**Allowed characters:** `A-Z a-z 0-9 - _ . ~` (the "unreserved" character set from [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986#section-2.3)), plus `@`, `+`, and `:`. `@` carries email-rooted identity references (`alice@gmail.com`; see the [Identity Specification](./SBO%20Identity%20Specification.md)). `+` carries their RFC-subaddressed forms (`alice+bot@gmail.com` — agent identities are `+tag` sub-addresses and first-class owners; see the Identity Specification). `:` carries namespaced identifiers — attestation type IDs (`role:moderator`; see the [Attestation Specification](./SBO%20Attestation%20Specification.md)) and algorithm-prefixed key references (`ed25519:…`). All are unambiguous because the canonical state-key delimiter is the ASCII Unit Separator (`0x1F`), not `:`.
+**Allowed characters:** `A-Z a-z 0-9 - _ . ~` (the "unreserved" character set from [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986#section-2.3)), plus `@`, `+`, and `:`. `@` carries email-rooted identity references (`alice@gmail.com`; see the [Identity Specification](./SBO%20Identity%20Specification.md)). `+` carries their RFC-subaddressed forms (`alice+bot@gmail.com` — agent identities are `+tag` sub-addresses and first-class owners; see the Identity Specification). `:` carries namespaced identifiers — attestation type IDs (`role:moderator`; see the [Attestation Specification](./SBO%20Attestation%20Specification.md)) and algorithm-prefixed references (`mldsa44:…`). All are unambiguous because the canonical state-key delimiter is the ASCII Unit Separator (`0x1F`), not `:`.
 
 **Length:** 1-256 characters
 
@@ -119,7 +119,7 @@ Another-Header: value
 
 | Header | Description |
 |--------|-------------|
-| `SBO-Version` | Must be `0.5` |
+| `SBO-Version` | Must be `0.6` |
 | `Action` | One of `post`, `transfer`, `delete`, or `import` |
 | `Path` | Collection path with trailing slash, e.g. `/nfts/` |
 | `ID` | Object ID string, e.g. `nft-123` |
@@ -127,7 +127,7 @@ Another-Header: value
 | `Content-Type` | MIME type of payload (required if payload present) |
 | `Content-Length` | Size of the payload in bytes (required if payload present) |
 | `Content-Hash` | Hash of payload with algorithm prefix (required if payload present) |
-| `Public-Key` | Public key with algorithm prefix, e.g. `ed25519:a1b2c3...` |
+| `Public-Key` | Public key with algorithm prefix, e.g. `mldsa44:a1b2c3...` |
 | `Signature` | Signature bytes in lowercase hex |
 
 **Note:** Content headers (`Content-Type`, `Content-Length`, `Content-Hash`) are required when a payload is present. For `Type: object`, payload is always required. For `Type: collection`, payload is optional (used for metadata like name, description).
@@ -293,7 +293,7 @@ Policy objects themselves are specified in the [Policy Specification](./SBO%20Po
 ## Example
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /random/stuff/
 ID: hello-world-123

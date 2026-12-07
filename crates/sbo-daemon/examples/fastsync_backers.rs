@@ -16,15 +16,22 @@ use sbo_daemon::bootstrap::{bootstrap_with_policy, RootTrust, TrustPolicy};
 use std::path::Path;
 
 const NODE: &str = "https://da.sandmill.org";
-/// The mingo `sys-checkpointer` key (see the mingo genesis fixture).
-const CHECKPOINTER: &str = "ed25519:937fc1e8073a1d3939bb59fa744e4fd2d7ff365c2cd573ca8a931b47e7949c00";
-const UNKNOWN: &str = "ed25519:0000000000000000000000000000000000000000000000000000000000000000";
+/// The repository's `sys-checkpointer` key (`mldsa44:<hex>`), from
+/// `CHECKPOINTER_KEY`.
+fn checkpointer() -> String {
+    std::env::var("CHECKPOINTER_KEY").expect("set CHECKPOINTER_KEY to the sys-checkpointer key (mldsa44:<hex>)")
+}
+
+/// A well-formed key nobody signs with.
+fn unknown() -> String {
+    format!("mldsa44:{}", "00".repeat(1312))
+}
 
 #[tokio::main]
 async fn main() {
     let root = std::env::temp_dir().join("sbo-fastsync-backers");
-    run("threshold-1 {sys-checkpointer}", &[CHECKPOINTER], &root.join("pos"), true).await;
-    run("threshold-1 {UNKNOWN}  (SignedCheckpoints must NOT appear)", &[UNKNOWN], &root.join("neg"), false).await;
+    run("threshold-1 {sys-checkpointer}", &[&checkpointer()], &root.join("pos"), true).await;
+    run("threshold-1 {UNKNOWN}  (SignedCheckpoints must NOT appear)", &[&unknown()], &root.join("neg"), false).await;
 }
 
 async fn run(label: &str, keys: &[&str], db_path: &Path, expect_signed: bool) {

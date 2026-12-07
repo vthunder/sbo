@@ -19,6 +19,7 @@ libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 serde_json = "1"
 hex = "0.4"
+base64 = "0.22"
 chrono = "0.4"
 sbo-core = { path = "../crates/sbo-core", default-features = false }
 sbo-crypto = { path = "../crates/sbo-crypto" }
@@ -26,10 +27,6 @@ sbo-types = { path = "../crates/sbo-types" }
 
 [workspace]
 
-# Same vendored dnssec-prover as the root workspace (sbo-core imports
-# verify_rr_stream_with_anchors, which only the vendored copy has).
-[patch.crates-io]
-dnssec-prover = { path = "../vendor/dnssec-prover" }
 
 [profile.release]
 debug = 1

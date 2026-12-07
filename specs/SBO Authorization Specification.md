@@ -6,13 +6,14 @@ license: CC-BY-4.0
 
 # SBO Authorization Specification
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 Draft
 
 ## Changelog
 
+- **v0.6 (2026-12, typed keys)**: Evidence is a `dnssec.v2` payload (a chain, the anchor it names, and the issuer's keys); `dnssec.v1` removed. Two anchors: the DNS root, for chains that meet the bar at `/sys/trust/dnssec-bar`, and the attester keys at `/sys/trust/attester`. A real proof on chain latches out attester evidence for that domain until it expires. IdP-signed certs verify under the issuer key their `kid` names. DNSSEC algorithm 18 is the only one validated.
 - **v0.5 (2026-11, audit)**: The browserid-ng four-object **device presentation** carried in `Auth-Cert` is the one normative attributed credential (Q1/S1); the single-JWT `Auth-Cert` and the `Auth-Warrant` header are retired. `sign:sbo:<action>` scope grammar documented. An empty scope list authorizes nothing (Q40). Wildcard cap of 32 on `path:` scopes with a polynomial matcher (Q38). The assertion is judged at the authoring instant bounded by a capped `W`; everything else at inclusion time (Q9). Owner references are never bare keys outside genesis (Q6).
 
 ## Abstract
@@ -74,7 +75,7 @@ config_cert:  { "typ": "browserid-device-cert-v1", "purpose": "authorization", "
 
 | Claim | Rule |
 |-------|------|
-| `access_cert.public-key` | MUST equal the envelope `Public-Key` (the SBO signing key). |
+| `access_cert.public-key` | MUST be the same key as the envelope `Public-Key` (the SBO signing key): same algorithm identifier, same bytes. The cert carries it as `<identifier>:<base64url>`, the envelope as `<identifier>:<hex>`. |
 | `access_cert.identity` | The **grantee** (actor of record). MUST equal `warrant.grantee`. |
 | `access_cert.iss` | MUST be authoritative for the grantee: equal to the grantee's email domain, or a recognized broker. |
 | `warrant.grantor` | The identity the write is **attributed to** (the effective author, unless `as:` selects otherwise — see below). An exact email, never a pattern. |
@@ -146,7 +147,7 @@ By default a delegated write authorizes as the **grantee's own identity** (`acce
 
 ## On-Chain Trust Anchors
 
-Attribution verification requires exactly two small, governance-maintained objects on chain. Neither mirrors any provider's key.
+Attribution verification requires four small, governance-maintained objects on chain. None mirrors any provider's key.
 
 ### DNS root KSK — `/sys/trust/dns-root` (`dns-root.v1`)
 
@@ -172,7 +173,23 @@ The single global anchor. Its payload is an ordered history of root KSKs, so evi
 | `public_key` | The root KSK public key (DNSKEY RDATA, base64) |
 | `valid_from` / `valid_until` | Activation window; `valid_until` null = current |
 
-This object SHOULD be present from genesis and is updated only by repository governance on an IANA root-KSK rollover. It is the **only** key the protocol trusts a priori.
+This object SHOULD be present from genesis and is updated only by repository governance on an IANA root-KSK rollover. With the attester keys below, these are the only keys the protocol trusts a priori.
+
+### Attester keys — `/sys/trust/attester` (`attester.v1`)
+
+Same shape as `dns-root.v1`: an ordered history of DNSKEYs with `key_tag`, `algorithm` (18), `public_key`, `valid_from` and `valid_until`. The attester re-signs `_browserid` records in DNSSEC format under these keys (browserid v2 §3.4). An absent or unparseable object pins no attester.
+
+### The bar — `/sys/trust/dnssec-bar` (`dnssec-bar.v1`)
+
+The DNSSEC algorithms a real chain must use throughout to be accepted.
+
+```json
+{ "history": [ { "algorithms": [18], "valid_from": 1798761600 } ] }
+```
+
+The entry with the latest `valid_from` at or before the inclusion time is in force. An absent or unparseable object means no real chain qualifies.
+
+Both objects are updated only by repository governance and SHOULD be present from genesis.
 
 ### Recognized brokers — `/sys/trust/brokers` (`brokers.v1`)
 
@@ -182,21 +199,37 @@ A governed list of broker domains permitted to vouch for emails whose own domain
 { "brokers": ["broker.example"] }
 ```
 
-A broker's signing key is itself DNSSEC-proven (under `_browserid.<broker-domain>`); only the **designation** "this domain may act as a broker" is a governance decision. An empty or absent list means only primary providers are accepted.
+A broker's signing keys are themselves proven by evidence (for `_browserid.<broker-domain>`); only the **designation** "this domain may act as a broker" is a governance decision. An empty or absent list means only primary providers are accepted.
 
 ## DNSSEC Evidence (`Auth-Evidence`)
 
-The presentation is only as trustworthy as the IdP keys that signed its access cert and config cert. `Auth-Evidence` proves such a key is authentic by exhibiting the DNSSEC chain from `_browserid.<issuer-domain>` to the pinned root KSK. A presentation whose two IdP-signed objects have different issuers needs evidence for each (one inline plus one on chain, or both on chain under `/sys/dnssec/<issuer>`).
+The presentation is only as trustworthy as the IdP keys that signed its access cert and config cert. `Auth-Evidence` proves such a key is authentic: it exhibits a DNSSEC chain for `_browserid.<issuer-domain>`, to the pinned root KSK or to a pinned attester key, and the issuer's keys, whose hashes the proven record holds. A presentation whose two IdP-signed objects have different issuers needs evidence for each (one inline plus one on chain, or both on chain under `/sys/dnssec/<issuer>`).
 
-### Structure
+### Structure (`dnssec.v2`)
 
-The evidence is the ordered DNSSEC validation chain, in DNS wire format ([RFC 4034](https://www.rfc-editor.org/rfc/rfc4034)). For each zone on the path from `_browserid.<issuer-domain>` up to the root it contains the records and signatures needed to validate that link:
+The evidence is a JSON payload, used both inline and for evidence objects:
 
-1. The `_browserid.<issuer-domain>` `TXT` RRset (which contains the provider key) and its `RRSIG`.
-2. For each zone up to the root: the `DNSKEY` RRset and its `RRSIG`, and the `DS` RRset at the parent and its `RRSIG`.
-3. The root `DNSKEY` RRset and its `RRSIG`, validated against the **pinned root KSK**.
+```json
+{ "anchor": "dns-root", "chain": "<base64url>", "keys": ["mldsa44:<base64url>"] }
+```
 
-Validation is standard DNSSEC validation, with the additional rule that **every `RRSIG` inception/expiration window MUST contain the inclusion time** (not merely "now"). The validated provider key is read from the `_browserid` TXT record (browserid key format).
+| Field | Meaning |
+|-------|---------|
+| `anchor` | `dns-root` or `attester`. |
+| `chain` | The ordered DNSSEC validation chain in DNS wire format ([RFC 4034](https://www.rfc-editor.org/rfc/rfc4034)): the `_browserid.<issuer-domain>` `TXT` RRset and its `RRSIG`, then for each zone up to the anchor the `DNSKEY` RRset, the parent's `DS` RRset and their `RRSIG`s. An attester chain is the `TXT` RRset and the attester's `DNSKEY` RRset, each with its `RRSIG`. |
+| `keys` | The issuer's typed keys (browserid v2 §2). One to four. |
+
+Evidence for `<domain>` is valid at inclusion time `T` when all of these hold:
+
+1. The chain validates for `_browserid.<domain>` `TXT` against the named anchor's keys in force at `T`, and **every `RRSIG` inception/expiration window contains `T`** (not merely "now").
+2. If `anchor` is `dns-root`: every `DNSKEY`, `DS` and `RRSIG` in the chain uses an algorithm in the bar in force at `T`.
+3. If `anchor` is `attester`: the domain is not latched at `T` (below).
+4. The `TXT` RRset holds exactly one `v=browserid2` record (browserid v2 §3).
+5. Every entry of `keys` is a valid `mldsa44` typed key whose key hash is in that record.
+
+The issuer's keys are the entries of `keys`.
+
+**The latch.** A domain is latched at `T` when `/sys/dnssec/<domain>` holds evidence with `anchor: dns-root` whose `_browserid` `RRSIG` expiration is at or after `T`. A domain whose real DNSSEC reaches the bar is therefore served by its real proof alone for as long as that proof is kept fresh; when it expires unrenewed, attester evidence is valid again.
 
 ### Carriage
 
@@ -204,20 +237,20 @@ The optional `Auth-Evidence` header carries the evidence one of two ways:
 
 | Form | Value | Meaning |
 |------|-------|---------|
-| Inline | `inline:<base64>` | The full chain, in the message |
+| Inline | `inline:<base64url>` | The full `dnssec.v2` payload, in the message |
 | Reference | `ref:<sbo-path-or-uri>` | A reference to an on-chain evidence object |
 
 Either way the evidence is recorded on chain. When attribution is required and `Auth-Evidence` is absent, a verifier MAY locate evidence for the issuer key and inclusion time from the conventional `/sys/dnssec/` namespace; if none is available, the message is unauthorized.
 
-### Evidence object (`dnssec.v1`)
+### Evidence object
 
-DNSSEC chains are large (kilobytes) and identical for all writes under one provider key during its signature-validity window. To avoid per-write bloat, the chain MAY be posted once as a self-authenticating evidence object and referenced thereafter:
+Evidence is large (kilobytes) and identical for all writes under one provider's keys during its signature-validity window. To avoid per-write bloat, it MAY be posted once as a self-authenticating evidence object and referenced thereafter:
 
-- `Content-Schema: dnssec.v1`, payload = the DNSSEC chain (as above), conventionally under `/sys/dnssec/`.
-- Because the object validates against the pinned root KSK, it is **self-authenticating** — posting it is not a trusted write; any client re-validates it independently.
+- `Content-Schema: dnssec.v2`, `Content-Type: application/json`, payload as above, conventionally at `/sys/dnssec/<domain>`. An attester proof is valid for at most 7 days, so the slot is refreshed at least that often.
+- Because the object validates against a pinned anchor, it is **self-authenticating** — posting it is not a trusted write; any client re-validates it independently.
 - Writes during the window reference it via `Auth-Evidence: ref:...`; the certificate (small) remains per-message in `Auth-Cert`.
 
-The same `dnssec.v1` evidence object also serves **domain self-certification**: a `domain.v1` whose key is the provider key certified by this evidence is DNSSEC-verifiable at its inclusion time (see [Domain Objects](./SBO%20Identity%20Specification.md#domain-objects-domainv1), Validation Rule 4). For a genesis-pinned root the relevant read is the object *as-of the genesis block* (point-in-time, no refresh); for user attribution it is the current version (refreshed as RRSIGs age) — one object, two read semantics.
+The same evidence object also serves **domain self-certification**: a `domain.v1` whose `public_key` has its key hash in the record this evidence proves is DNSSEC-verifiable at its inclusion time (see [Domain Objects](./SBO%20Identity%20Specification.md#domain-objects-domainv1), Validation Rule 4). For a genesis-pinned root the relevant read is the object *as-of the genesis block* (point-in-time, no refresh); for user attribution it is the current version (refreshed as RRSIGs age) — one object, two read semantics.
 
 ## The Inclusion-Time Clock
 
@@ -227,7 +260,7 @@ All of the following windows MUST contain `T`:
 
 - the access cert, config cert and warrant `[iat, exp]`,
 - every `RRSIG` `[inception, expiration]` in the evidence,
-- the root KSK `[valid_from, valid_until]` (the `/sys/trust/dns-root` entry in force at `T`),
+- the anchor key `[valid_from, valid_until]` (the `/sys/trust/dns-root` or `/sys/trust/attester` entry in force at `T`), and the bar entry in force at `T`,
 - a recognized-broker designation, if applicable.
 
 Using inclusion time (rather than wall-clock "now") is what makes a write **durably** verifiable: a from-scratch replayer re-checks the same windows against the same `T` and reaches the same result, forever. This inclusion-time clock is the canonical time source for SBO and is reused by other time-bounded rules (e.g. future recovery timelocks).
@@ -274,19 +307,22 @@ function authorize(message, chain_state):
     if domain_of(grantee) != ac["iss"] and ac["iss"] not in brokers:  return UNAUTHORIZED
     if domain_of(grantor) != cc["iss"] and cc["iss"] not in brokers:  return UNAUTHORIZED
 
-    # 3. DNSSEC-proven IdP keys, windows at T (one chain per distinct issuer)
+    # 3. Proven IdP key sets, windows at T (one evidence payload per distinct issuer)
     keys = {}
     for iss in distinct(ac["iss"], cc["iss"]):
         evidence  = load_evidence(message, iss)          # inline, ref:, or /sys/dnssec/<iss>
-        keys[iss] = dnssec_validate(evidence,
+        keys[iss] = evidence_validate(evidence,                         # §DNSSEC Evidence; returns the issuer's key set
                         owner_name = "_browserid." + iss,
                         root_ksk   = pinned_root_ksk(chain_state, T),   # /sys/trust/dns-root
+                        attester   = pinned_attester(chain_state, T),   # /sys/trust/attester
+                        bar        = bar(chain_state, T),               # /sys/trust/dnssec-bar
+                        latched    = latched(chain_state, iss, T),      # a live dns-root proof at /sys/dnssec/<iss>
                         at_time    = T)                                 # every RRSIG window must contain T
         if keys[iss] is None:                            return UNAUTHORIZED
 
     # 4. Signatures and windows
-    if not verify_jws(ac, keys[ac["iss"]]):              return UNAUTHORIZED
-    if not verify_jws(cc, keys[cc["iss"]]):              return UNAUTHORIZED
+    if not verify_jws(ac, keys[ac["iss"]].by_kid(ac)):   return UNAUTHORIZED   # the key the cert's `kid` names; none ⇒ fail
+    if not verify_jws(cc, keys[cc["iss"]].by_kid(cc)):   return UNAUTHORIZED
     if not verify_jws(w,  cc["public-key"]):             return UNAUTHORIZED   # warrant signed by the config cert's device key
     if not verify_jws(asn, ac["public-key"]):            return UNAUTHORIZED   # assertion signed by the access key
     if not (ac["iat"] <= T <= ac["exp"]):                return UNAUTHORIZED
@@ -361,26 +397,25 @@ A key-rooted owner (a genesis root, or a self-sovereign user with an `identity.v
 
 ## Required DNSSEC Algorithms
 
-Verifiers MUST support at least:
+Verifiers MUST support:
 
 | Algorithm | Number | Status |
 |-----------|--------|--------|
-| ECDSAP256SHA256 | 13 | REQUIRED |
-| RSASHA256 | 8 | REQUIRED |
-| ED25519 | 15 | RECOMMENDED |
+| ML-DSA-44 | 18 | REQUIRED |
 
-Only **positive** proofs are used (a key is present in a signed RRset); NSEC/NSEC3 negative-existence proofs are not required. Algorithm choices track [RFC 8624](https://www.rfc-editor.org/rfc/rfc8624); deprecated algorithms (e.g. RSASHA1) MUST be rejected.
+Algorithms 8, 13 and 15 are no longer validated on chain: a chain that uses them is below the bar, and its domain is served by attester evidence. Only **positive** proofs are used (a record is present in a signed RRset); NSEC/NSEC3 negative-existence proofs are not used on chain.
 
 ## Convergence and Durability
 
-- **Convergence.** Attribution is a deterministic function of the message and on-chain state (the pinned root KSK and recognized brokers), so every correct client computes the same result. There is no divergence from differing live-DNS views.
-- **Durability.** Because all windows are checked against the inclusion time and the evidence is on chain, a client replaying from genesis verifies any past message with no network access and no trusted intermediary, regardless of later provider-key or root-KSK rollovers.
+- **Convergence.** Attribution is a deterministic function of the message and on-chain state (the pinned root KSK, the attester keys, the bar, recognized brokers and the `/sys/dnssec/` slots), so every correct client computes the same result. There is no divergence from differing live-DNS views.
+- **Durability.** Because all windows are checked against the inclusion time and the evidence is on chain, a client replaying from genesis verifies any past message with no network access and no trusted intermediary, regardless of later provider-key, attester-key or root-KSK rollovers.
 
 ## Trust Model
 
 Trust reduces to exactly what email identity already implies:
 
-- the **DNS root** and **DNSSEC** correctness (the same trust the web already places in the DNS hierarchy), and
+- the **DNS root** and **DNSSEC** correctness, for domains whose chain meets the bar,
+- the **attester**, for every other domain: it reads the domain's record from DNS and re-signs it, so it can attribute any such domain's email to a key of its choosing (browserid v2 §3.4 lists what an attester must do and log), and
 - the deployment's **recognized-broker** designation (only for emails whose domain runs no provider).
 
 No per-provider keys are trusted-written on chain; provider keys are *proven* per message. Because each piece of evidence was checkable against live DNS when it was posted, a forged chain is publicly auditable after the fact (Certificate-Transparency-style). A zero-knowledge proof of this verification is a future optimization that shrinks evidence and can conceal the provider domain and email (enabling the pseudonymous identity tier); it does not change the trust model.
@@ -388,7 +423,8 @@ No per-provider keys are trusted-written on chain; provider keys are *proven* pe
 ## Security Considerations
 
 - **Provider/broker compromise.** A compromised provider (or recognized broker) can attribute an email to an attacker's key — the standard email-trust assumption. Multi-provider backing and the pseudonymous tier (Identity Spec, roadmap) reduce reliance on any single provider.
-- **Root KSK governance.** `/sys/trust/dns-root` is the protocol's a-priori trust; its update path MUST be tightly governed and SHOULD track IANA rollovers exactly.
+- **Anchor governance.** `/sys/trust/dns-root`, `/sys/trust/attester` and `/sys/trust/dnssec-bar` are the protocol's a-priori trust; their update path MUST be tightly governed. The root history SHOULD track IANA rollovers exactly.
+- **Attester compromise.** A compromised attester key can forge evidence for any domain that is not latched. Posting a domain's real proof, once its DNSSEC meets the bar, removes that domain from the attester's reach.
 - **Replay.** The access key signs the whole message and the assertion is audience-bound, so a presentation cannot be reused to authorize a different message or on a different database; identical re-posts are idempotent under last-write-wins.
 - **Scope evaluation is untrusted input.** A warrant is authored by any wallet and evaluated by every node at the submit gate and on replay. The wildcard cap and the polynomial matcher bound the work one scope can cause; an empty scope list and an unknown dimension both fail closed.
 - **Submit-time checks are advisory.** Revocation status, live DNS and wall-clock freshness are checked by a submitting node, not by replay. A writer that bypasses the node and submits to the DA layer directly is bound only by the replay rules above (see [Validity Layers](./SBO%20Specification.md#validity-layers)).
@@ -406,4 +442,4 @@ No per-provider keys are trusted-written on chain; provider keys are *proven* pe
 - [SBO Wire Format Specification](./SBO%20Wire%20Format%20Specification.md) — `Auth-Cert`, `Auth-Evidence`, signature scope
 - browserid (`browserid-ng`) — authentication, certificate issuance, `_browserid` discovery, broker
 - RFC 4033/4034/4035, 6840 — DNSSEC; RFC 8624 — DNSSEC algorithm implementation requirements
-- RFC 7519 — JSON Web Token (JWT); RFC 8037 — EdDSA in JOSE
+- RFC 7519 — JSON Web Token (JWT); FIPS 204 — ML-DSA; RFC 7518 — JWA (`PS256`)

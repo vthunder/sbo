@@ -212,7 +212,7 @@ impl Default for AttestConfig {
 /// A snapshot root loaded during fast-sync is UNTRUSTED until `threshold` distinct
 /// pinned attestor keys have signed a matching `(block, state_root)` claim on
 /// chain, observed by walking forward from the snapshot height. Attestors are
-/// pinned by PUBLIC KEY (`ed25519:<hex>`), never by name — on-chain name state is
+/// pinned by PUBLIC KEY (`mldsa44:<hex>`), never by name — on-chain name state is
 /// itself untrusted before the anchor is verified, so trusting it is circular.
 ///
 /// Empty `attestors` (the default) means no gating: fast-sync keeps the legacy
@@ -222,7 +222,7 @@ impl Default for AttestConfig {
 /// an independent attestor key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrustConfig {
-    /// Pinned attestor public keys, `ed25519:<hex>`.
+    /// Pinned attestor public keys, `mldsa44:<hex>`.
     #[serde(default)]
     pub attestors: Vec<String>,
     /// Distinct pinned keys that must agree on the anchor root to trust it.

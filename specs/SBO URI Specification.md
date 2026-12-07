@@ -6,7 +6,7 @@ license: CC-BY-4.0
 
 # SBO URI Specification
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Overview
 

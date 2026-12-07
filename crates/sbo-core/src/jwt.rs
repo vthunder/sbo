@@ -2,7 +2,7 @@
 //!
 //! All identity and domain objects use JWT format with EdDSA signatures.
 //! This is a manual JWT implementation (RFC 7519, RFC 8037) that works with
-//! our existing ed25519 signing infrastructure and can be extended to BLS.
+//! the typed signing keys in `crypto::sig`.
 
 use crate::crypto::{verify, PublicKey, SigningKey};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};

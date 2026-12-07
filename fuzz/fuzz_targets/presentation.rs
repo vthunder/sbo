@@ -41,14 +41,14 @@ fuzz_target!(|input: Input| {
     let _ = scopes_authorize(&input.scopes, "post", "/u/x/", None);
     let Ok(pres) = AccessPresentation::parse(&text) else { return };
     let at = NOW + (input.at_off as i64);
-    let proven = vec![(IDP.to_string(), f.idp.public_key(), NOW - 86_400, NOW + 86_400)];
+    let proven = vec![(IDP.to_string(), sbo_core::browserid_core::IssuerKeys::from(f.idp.public_key()), NOW - 86_400, NOW + 86_400)];
     if let Ok(attr) = verify_device_attribution_with_provider_keys(&f.access_key_sbo, pres, &proven, AUD, at, None, &TrustAnchors::default()) {
         assert_eq!(attr.email, EMAIL);
         assert_eq!(attr.grantee, EMAIL);
         assert_eq!(attr.issuer, IDP);
         assert!(at >= NOW - 86_400 && at <= NOW + 86_400, "verified outside the DNSSEC window");
         assert!(attr.valid_from <= attr.valid_until);
-        assert_eq!(attr.key, f.access.public_key().to_base64());
+        assert_eq!(attr.key, f.access.public_key().to_typed());
         // Any edit that still verifies must leave the canonical encoding intact
         // (base64url padding/alphabet aside, the signed bytes are unchanged).
         if input.raw.is_none() {

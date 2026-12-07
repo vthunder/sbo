@@ -22,7 +22,12 @@ fn main() {
     let mut batch = w.clone();
     batch.extend_from_slice(&sbo_core::wire::serialize(&fx::envelope("/u/bob/", "x", vec![], 2)));
     put(&d, "batch", &batch);
-    put(&d, "delete", b"SBO-Version: 0.5\nAction: delete\nPath: /u/alice/posts/\nID: p1\nType: object\nPublic-Key: ed25519:0000000000000000000000000000000000000000000000000000000000000000\nSignature: 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n\n");
+    let delete = format!(
+        "SBO-Version: 0.6\nAction: delete\nPath: /u/alice/posts/\nID: p1\nType: object\nPublic-Key: mldsa44:{}\nSignature: {}\n\n",
+        "00".repeat(1312),
+        "00".repeat(2420)
+    );
+    put(&d, "delete", delete.as_bytes());
     put(&root.join("wire_build"), "zero", &[0u8; 16]);
 
     let d = root.join("uri_dns");
@@ -53,6 +58,7 @@ fn main() {
 
     put(&root.join("presentation"), "valid", fx::fixture().presentation.as_bytes());
     put(&root.join("dnssec_rr"), "zero", &[0u8; 8]);
+    put(&root.join("dnssec_rr"), "payload", br#"{"anchor":"attester","chain":"AAAA","keys":["mldsa44:AAAA"]}"#);
     let d = root.join("jwt");
     put(&d, "self", sbo_core::jwt::create_self_signed_identity(&fx::key(1), "alice", None).unwrap().as_bytes());
     put(&d, "domain", sbo_core::jwt::create_domain(&fx::key(2), "example.com").unwrap().as_bytes());

@@ -6,13 +6,14 @@ license: CC-BY-4.0
 
 # SBO Policy Specification
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 Draft
 
 ## Changelog
 
+- **v0.6 (2026-12, typed keys)**: `dnssec_proof` judges `dnssec.v2` evidence under either anchor. Key principals are `mldsa44:` or `rsa3072-pss-sha256:` keys.
 - **v0.5 (2026-11, audit)**: Documented the shipped delegation model (S12): the `govern` action, `pin`, `descendant_constraint` (`allowed_grants`, `mandated_restrictions`, `forbid_pinning`), and the `dnssec_proof` and `require_payload_signed_by` conditions. Validation on write is normative: role cycles reject, unknown keys anywhere in the document reject (Q39), pattern syntax is checked, and the wildcard cap of 32 applies (Q38); role resolution is bounded at evaluation (Q17). Owner is a principal like any other (Q13).
 
 ## Overview
@@ -28,7 +29,7 @@ Policies are declarative JSON documents that specify grants (who can do what, wh
 ### Envelope
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /policies/
 ID: default
@@ -37,7 +38,7 @@ Content-Type: application/json
 Content-Schema: policy.v2
 Content-Length: 412
 Content-Hash: sha256:a1b2c3...
-Public-Key: ed25519:a1b2c3...
+Public-Key: mldsa44:a1b2c3...
 Signature: 1a2b3c...
 ```
 
@@ -238,7 +239,7 @@ The `to` field in grants accepts these forms:
 | `"*"` | Anyone (public access) |
 | `"alice@example.com"` | A specific email-rooted identity |
 | `"alice"` | A specific name (from the `/sys/names/` namespace) |
-| `{"key": "ed25519:a1b2..."}` | A specific public key (key-rooted identity) |
+| `{"key": "mldsa44:a1b2..."}` | A specific public key (key-rooted identity) |
 | `{"role": "admin"}` | Anyone with this role |
 | `{"any": ["alice@example.com", "bob"]}` | Any of these identities |
 
@@ -395,9 +396,9 @@ Condition keys are a closed set. A `require` object carrying any key not in this
 `{"dnssec_proof": true}` makes the write **self-authorizing**: the payload itself proves write authority, so the restriction is safe to pair with an unprivileged grant (`"to": "*"`). The condition holds when:
 
 1. the write's container is `/sys/dnssec/` and its id is a domain name `<domain>` (the object is named after the domain it proves);
-2. the payload is a `dnssec.v1` object carrying an RFC 9102 DNSSEC chain that validates offline against the pinned DNS root KSK history at `/sys/trust/dns-root` (the anchor in force at the message's inclusion time; see the [Authorization Specification](./SBO%20Authorization%20Specification.md));
+2. the payload is `dnssec.v2` evidence that is valid offline at the message's inclusion time: its chain validates against the anchor it names (`/sys/trust/dns-root` under the bar at `/sys/trust/dnssec-bar`, or `/sys/trust/attester`), and its `keys` match the proven record (see the [Authorization Specification](./SBO%20Authorization%20Specification.md#dnssec-evidence-auth-evidence));
 3. the validated chain carries a `_browserid.<domain>` record for **exactly** this `<domain>`, which binds the proof to the path: a valid proof for a different domain fails; and
-4. the chain's RRSIG windows bracket the inclusion time, and, when the slot is already occupied, the new evidence satisfies the monotonic-freshness rule of the [Attribution Specification](./SBO%20Attribution%20Specification.md) (it may not lower the occupant's RRSIG expiration or carry an older DNSKEY set).
+4. the chain's RRSIG windows bracket the inclusion time, and, when the slot is already occupied, the new evidence satisfies the monotonic-freshness table of the [Attribution Specification](./SBO%20Attribution%20Specification.md#monotonic-freshness-normative) (no rollback, and an attester proof never displaces a live real proof).
 
 Anything else (no payload, a proof that does not validate, a proof for another name, a stale window, a rollback) is a denial.
 

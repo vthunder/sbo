@@ -35,14 +35,14 @@ Smart contracts are great for **logic**—swaps, auctions, DAOs. But most on-cha
 **SBO** makes data the primitive. The object is the thing on chain—not a contract method, not a storage slot, not an abstraction.
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /nfts/
 ID: punk-001
 Type: object
 Content-Type: application/json
 Content-Hash: sha256:abc123...
-Public-Key: ed25519:19d76fbd...
+Public-Key: mldsa44:19d76fbd...
 Signature: dd1aebf779dd5752...
 
 {"name":"CryptoPunk #001","attributes":{"type":"alien","accessories":["pipe"]}}
@@ -74,7 +74,7 @@ Every object has an owner. Only the owner can update or transfer it. This is enf
 Path: /nfts/
 ID: my-art
 Owner: alice
-Public-Key: ed25519:<alice-pubkey>
+Public-Key: mldsa44:<alice-pubkey>
 
 # Only Alice can transfer or update it
 Action: transfer
@@ -113,7 +113,7 @@ $ ls my-sbo-repo/
 nfts/  sys/  apps/
 
 $ cat my-sbo-repo/sys/names/alice
-{"display_name":"Alice","public_key":"ed25519:19d76fbd..."}
+{"display_name":"Alice","public_key":"mldsa44:19d76fbd..."}
 ```
 
 Your data. Your filesystem. Verified against the blockchain.
@@ -220,7 +220,7 @@ The [reference implementation README](./reference_impl/README.md) includes quick
 
 ## Specifications
 
-The specs collectively define **SBO Protocol v0.5** (the authoritative protocol version, carried in the `SBO-Version` message header). Individual spec documents are no longer separately versioned; each declares the protocol version it belongs to.
+The specs collectively define **SBO Protocol v0.6** (the authoritative protocol version, carried in the `SBO-Version` message header). Individual spec documents are no longer separately versioned; each declares the protocol version it belongs to.
 
 | Spec | What it covers |
 |------|----------------|

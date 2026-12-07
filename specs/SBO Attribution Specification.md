@@ -6,19 +6,20 @@ license: CC-BY-4.0
 
 # SBO Attribution Specification
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 Draft
 
 ## Changelog
 
+- **v0.6 (2026-12, typed keys)**: Keys are typed (`mldsa44`, `rsa3072-pss-sha256`). Evidence is `dnssec.v2` under one of two anchors, the DNS root (subject to the bar) or the attester (§3a). The occupied-slot rule becomes a four-row table (§5). Trust anchors gain `/sys/trust/attester` and `/sys/trust/dnssec-bar` (§6).
 - **v0.5 (2026-11, audit)**: §3/§4/§4a rewritten around the four-object device presentation in `Auth-Cert` (Q1); `Auth-Warrant` gone. New §3a: the `/sys/trust/dns-root` history read at inclusion time is the trust root for every proof (Q3). §5 gains the normative monotonic-freshness rule for `/sys/dnssec/<domain>` refreshes (Q16). No bare-key owners (Q6).
 
 ## Abstract
 
 This specification defines how an SBO ledger attributes a **browserid-ng email
-identity** to an on-chain **`ed25519:` key** — deterministically and **offline**,
+identity** to an on-chain **typed key** (`<algorithm>:<hex>`) — deterministically and **offline**,
 at replay time, with no live connection to the identity provider. It layers the
 ledger-specific machinery (identity rooting, evidence objects, trust anchors) on
 the **offline-verification** primitive of the core identity protocol.
@@ -48,7 +49,7 @@ artifact; a Web-PKI / `.well-known` fetch is not.
 
 An object's owner reference resolves to a controller:
 
-- **Key-rooted** (`identity.v1`) — the owner *is* an `ed25519:` key
+- **Key-rooted** (`identity.v1`) — the owner *is* a typed key
   (`Controller::Key`). Writes are authorized by signature alone. A key-rooted
   name is established once via a `/sys/names/<name>` claim.
 - **Email-rooted** (`identity.email.v1`, or a bare email) — the owner is an
@@ -80,15 +81,17 @@ A write attributing signer key `K` to email `e` carries:
   audience with scopes; the assertion, signed by `K`, proves possession for
   that audience. The attributed email `e` is the warrant's **grantor** when the
   scopes carry `as:<grantor>`, else the **grantee**.
-- **`Auth-Evidence`** — a detached DNSSEC proof (browserid-ng §6.3) for an
-  issuer's `_browserid` record. One proof is needed per **distinct** issuer in
+- **`Auth-Evidence`** — a `dnssec.v2` payload (Authorization Specification):
+  a detached DNSSEC proof (browserid-ng §6.2) for an issuer's `_browserid`
+  record, the anchor it validates against, and the issuer's keys. One is
+  needed per **distinct** issuer in
   the presentation (`iss_a`, and `iss_c` when it differs). Each MAY be supplied
   as:
-  - `inline:<base64url>` — the proof bytes in the envelope;
+  - `inline:<base64url>` — the payload in the envelope;
   - `ref:<sbo-path>` — a reference to an on-chain object holding them; or
   - **absent** — resolved from the conventional **`/sys/dnssec/<iss>`** object.
 
-`/sys/dnssec/<domain>` objects (`dnssec.v1`) hold the RFC 9102 proof bytes for a
+`/sys/dnssec/<domain>` objects (`dnssec.v2`) hold that payload for a
 domain and are **self-authorizing**: policy grants create/update on
 `/sys/dnssec/**` to any signer under a `dnssec_proof` restriction (see the
 [Policy Specification](./SBO%20Policy%20Specification.md#self-authorizing-dnssec-objects-dnssec_proof)),
@@ -99,17 +102,28 @@ subject to the monotonic-freshness rule of §5.
 There is no `Auth-Warrant` header and no single-certificate `Auth-Cert`; a
 value that does not parse as a four-object presentation attributes nothing.
 
-## 3a. Trust root for the DNSSEC proofs
+## 3a. Trust roots for the DNSSEC proofs
 
-Every proof in §3 validates against the **pinned DNS root KSK history** in
-`/sys/trust/dns-root` (`dns-root.v1`, Authorization Specification): the
-verifier takes the root key whose `[valid_from, valid_until]` contains the
-write's **inclusion time** and validates the chain's root `DNSKEY` RRset
-against it. This on-chain history is the anchor used at inclusion time; a
-validator MUST NOT substitute a root key compiled into its DNSSEC library, and
-MUST be able to validate evidence created under an earlier root after an IANA
-rollover (the history is append-only, governed by the root policy). A proof
-whose chain roots in a key outside the history, or outside its window at the
+Every proof in §3 names one of two anchors and validates against it at the
+write's **inclusion time**.
+
+- **`dns-root`** — the **pinned DNS root KSK history** in `/sys/trust/dns-root`
+  (`dns-root.v1`). The verifier takes the root key whose
+  `[valid_from, valid_until]` contains the inclusion time and validates the
+  chain's root `DNSKEY` RRset against it. The chain is accepted only if every
+  `DNSKEY`, `DS` and `RRSIG` in it uses an algorithm in the bar in force at
+  the inclusion time (`/sys/trust/dnssec-bar`).
+- **`attester`** — the **pinned attester key history** in
+  `/sys/trust/attester` (`attester.v1`). The proof is the attester's signed
+  copy of the domain's `_browserid` record. It is rejected while the domain is
+  **latched**: while `/sys/dnssec/<domain>` holds a `dns-root` proof whose
+  `_browserid` RRSIG has not expired at the inclusion time.
+
+These on-chain histories are the anchors used at inclusion time; a validator
+MUST NOT substitute a key compiled into its DNSSEC library, and MUST be able
+to validate evidence created under an earlier key after a rollover (the
+histories are append-only, governed by the root policy). A proof whose chain
+roots in a key outside the named history, or outside its window at the
 inclusion time, attributes nothing.
 
 ## 4. Verification algorithm
@@ -119,10 +133,12 @@ inclusion_time, authored_at, anchors)` (`sbo-core/src/device_attribution.rs`):
 
 1. **Parse** the presentation; read the access cert issuer `iss_a` and the
    config cert issuer `iss_c`.
-2. **Extract**, for each distinct issuer, the provider key and validity window
-   from its DNSSEC proof (the `_browserid` published key; the RRSIG
-   inception/expiration), validated against the `/sys/trust/dns-root` key in
-   force at `inclusion_time` (§3a).
+2. **Extract**, for each distinct issuer, the provider's key set and validity
+   window from its evidence: the proof is validated against the anchor it
+   names, as in force at `inclusion_time` (§3a); the window is the RRSIG
+   inception/expiration; the key set is the payload's `keys`, each of which
+   MUST be an `mldsa44` key whose key hash is in the proven `_browserid`
+   record.
 3. **Window** — `inclusion_time` MUST lie within every proof window.
 4. **Authority** — for the grantee: `domain(grantee) == iss_a` or `iss_a` is a
    pinned broker; for the grantor: `domain(grantor) == iss_c` or `iss_c` is a
@@ -132,7 +148,8 @@ inclusion_time, authored_at, anchors)` (`sbo-core/src/device_attribution.rs`):
    domain) attribute, and what makes a cross-issuer delegation safe: an issuer
    can only vouch for identities in its own domain.
 5. **Join** — the presentation verifies (`AccessPresentation::verify_at`): the
-   access and config certs under their DNSSEC-proven issuer keys, the warrant
+   access and config certs each under the key of its issuer's proven set that
+   its `kid` names (no such key ⇒ fail), the warrant
    under the config cert's key, the assertion under the access key; the
    warrant's holder matcher covers the access cert's holder; the config cert's
    identities cover the grantor; the assertion and warrant audiences equal the
@@ -140,8 +157,8 @@ inclusion_time, authored_at, anchors)` (`sbo-core/src/device_attribution.rs`):
    cert, config cert and warrant windows are judged at `inclusion_time`; the
    **assertion** window is judged at `authored_at` (the HLC-derived authoring
    instant, bounded by the collection's `W`), else at `inclusion_time`.
-6. **Key match** — the access cert's certified `public-key` MUST equal the
-   signer `K`.
+6. **Key match** — the access cert's certified `public-key` MUST be the
+   signer `K`: the same algorithm and the same bytes.
 
 On success the signer is attributed to `e` (grantee, or grantor under `as:`)
 for the intersection of the access cert and proof windows, and the warrant's
@@ -185,14 +202,16 @@ daemon's submit gate (`presentation_status_refs`), never on replay.
 ## 5. Evidence freshness
 
 A `/sys/dnssec/<domain>` proof is refreshed before its RRSIG window lapses.
+An attester proof is valid for at most 7 days.
 
 > **Operational note (non-normative, reference daemon since 2026-09-15).** A
 > submitting node ensures evidence *at write time*: `POST /v1/submit`
 > collects every issuer the batch's attribution will need (the access-cert
 > and config-cert issuers of a device-model presentation; the `iss` of a
 > legacy identity JWT), and for each whose on-chain proof would not cover
-> inclusion (now + a margin, default 3600 s) captures a fresh RFC 9102 proof
-> and enqueues a self-authorizing `dnssec.v1` refresh **ahead of** the write,
+> inclusion (now + a margin, default 3600 s) captures fresh evidence (the
+> real chain when it meets the bar, else the attester's proof) and
+> enqueues a self-authorizing `dnssec.v2` refresh **ahead of** the write,
 > so the refresh precedes it in chain order. The response lists them in
 > `evidence_refreshed`. Clients need no refresh logic of their own; a writer
 > that bypasses the daemon (submitting straight to the DA layer) remains
@@ -215,44 +234,56 @@ freshness (and correct IdP key rotation) is operationally load-bearing.
 
 ### Monotonic freshness (normative)
 
-Permissionless refresh must not become permissionless **rollback**. A refresh
-of an occupied `/sys/dnssec/<domain>` slot is valid only if, in addition to
-validating for `<domain>` at its inclusion time:
+Permissionless refresh must not become permissionless **rollback**. A write
+to an occupied `/sys/dnssec/<domain>` slot is valid only if its payload is
+valid evidence for `<domain>` at its inclusion time and, by the anchors of the
+occupant and of the new payload:
 
-1. the new proof's **RRSIG expiration** for the `_browserid.<domain>` RRset is
-   **≥** the current occupant's (a refresh never lowers the freshness horizon);
-   and
-2. the new proof's **DNSKEY set** for `<domain>` is the same as, or newer than,
-   the occupant's: it MUST NOT reintroduce a key the occupant's set has rotated
-   out (a pre-rotation key still inside its own RRSIG window is a valid chain
-   but an older one).
+| Occupant | New payload | Additional condition |
+|---|---|---|
+| `dns-root` | `dns-root` | The new proof's **RRSIG expiration** for the `_browserid.<domain>` RRset is **≥** the occupant's, and its **DNSKEY set** for `<domain>` is the same as, or newer than, the occupant's: it MUST NOT reintroduce a key the occupant's set has rotated out. |
+| `attester` | `dns-root` | None. |
+| `attester` | `attester` | The new proof's RRSIG expiration is ≥ the occupant's. |
+| `dns-root` | `attester` | The occupant's RRSIG expiration is before the inclusion time. |
 
-A refresh that fails either comparison is invalid and leaves the occupant in
-place. This is the `dnssec_proof` restriction's occupied-slot rule
+The last row is the latch (§3a) restated: an attester proof cannot displace a
+live real proof.
+
+A write that fails its row is invalid and leaves the occupant in place. This
+is the `dnssec_proof` restriction's occupied-slot rule
 ([Policy Specification](./SBO%20Policy%20Specification.md#self-authorizing-dnssec-objects-dnssec_proof));
 it is one comparison against the stored occupant, deterministic on replay,
 and closes the attack where an attacker replaces a fresh proof with an older
-valid chain to pin a rotated-out provider key (or to shorten the window so
+valid one to pin a rotated-out provider key (or to shorten the window so
 attribution lapses).
+
+Inline evidence is judged on its own window, not against the slot's
+freshness: an attester proof up to 7 days old can still be used inline after
+an issuer rotates a key.
 
 ## 6. Trust anchors
 
 - **`/sys/trust/dns-root`** — the pinned DNS root KSK history (§3a); the key
-  in force at the write's inclusion time anchors every RFC 9102 proof chain.
-  It is the protocol's only a-priori trust, and it is read from the chain, not
-  from the validator's library.
+  in force at the write's inclusion time anchors every `dns-root` proof chain.
+  It is read from the chain, not from the validator's library.
+- **`/sys/trust/dnssec-bar`** — the DNSSEC algorithms a `dns-root` chain must
+  use throughout (§3a). Absent ⇒ no real chain qualifies.
+- **`/sys/trust/attester`** — the pinned attester key history (§3a); the key
+  in force at the inclusion time anchors every `attester` proof. Absent ⇒ no
+  attester proof qualifies.
 - **`/sys/trust/brokers`** — the pinned set of broker issuers whose
   broker-certified emails are honored (§4 step 4). `browserid.me` is the
   default. Payload is the object form `{ "brokers": [...] }`.
 
 ## 7. Security considerations
 
-- Attribution inherits the browserid-ng trust root: it is exactly as strong as
-  the DNSSEC chain for `iss`. A domain without DNSSEC cannot be a primary here;
-  its users attribute via a pinned broker.
+- Attribution inherits the browserid-ng trust root: for a domain whose DNSSEC
+  meets the bar it is exactly as strong as the DNSSEC chain for `iss`; for
+  every other domain it is as strong as the attester. A domain needs no
+  DNSSEC to be a primary.
 - Evidence is self-authorizing but *not* trust-granting: posting a
   `/sys/dnssec/<domain>` object proves nothing about identity — it merely makes
-  a domain's already-DNSSEC-signed key available on-chain. Attribution still
+  a domain's already-signed record and keys available on-chain. Attribution still
   requires §4 steps 3–6.
 - Windows are intersected (§4 result), so attribution is bounded by the
   shorter of the certificate and proof lifetimes; expiry is enforced against

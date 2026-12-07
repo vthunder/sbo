@@ -6,13 +6,14 @@ license: CC-BY-4.0
 
 # SBO Identity Specification
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 Draft
 
 ## Changelog
 
+- **v0.6 (2026-12, typed keys)**: `public_key` is `<identifier>:<hex>` with either required algorithm (`mldsa44`, `rsa3072-pss-sha256`); the JWT `alg` follows the key and is checked against it. `domain.v1` self-certification compares the key hash of `public_key` with the proven `_browserid` record, and such a key is `mldsa44`.
 - **v0.5 (2026-11, audit)**: One normative identity-comparison rule (exactly one `@`, lowercase A-label domain, byte-exact local part, canonical lowercase on chain; Q5). Bare-key owners removed: no `ed25519:<hex>` in `Owner`/`Creator`/`New-Owner`, no signer-key fallback, genesis anchor excepted (Q6). T1 operator impersonation stated plainly.
 
 ## Abstract
@@ -61,7 +62,7 @@ A repository **without its own domain** (addressed only by a chain URI) cannot r
 | Cross-repo name | `avail:mainnet:13/alice` or an [SBO URI](./SBO%20URI%20Specification.md) | A name in another repository |
 | Null (delete) | `null:` | No owner (see the Core Specification) |
 
-**No bare-key owners.** A raw key (`ed25519:<hex>`) is **not** an identity reference. An explicit `Owner`, `Creator` or `New-Owner` carrying one is invalid, and there is no signer-key fallback: a message that carries neither `Owner` nor `Creator` has no owner and is invalid. Every write names an owner that is a name under `/sys/names/` or an email. Key-rooted *identities* remain (a `/sys/names/<name>` record of kind `identity.v1` resolves to its key, see below); what is gone is the ability to own objects by a key that has no name record. **The single exception is the genesis anchor**: the mode objects of the genesis submission (`/sys/names/sys`, and in Mode B the domain and `dnssec` objects; see the [Genesis Specification](./SBO%20Genesis%20Specification.md#bootstrap-window)) are self-certifying — `/sys/names/sys` is the record that creates the name it is owned by — and are validated structurally rather than by owner resolution. Rationale: a key-only owner has no record to rotate, recover, transfer or govern, and the fallback made every malformed owner silently become "the signer".
+**No bare-key owners.** A raw key (`mldsa44:<hex>`, `rsa3072-pss-sha256:<hex>`) is **not** an identity reference. An explicit `Owner`, `Creator` or `New-Owner` carrying one is invalid, and there is no signer-key fallback: a message that carries neither `Owner` nor `Creator` has no owner and is invalid. Every write names an owner that is a name under `/sys/names/` or an email. Key-rooted *identities* remain (a `/sys/names/<name>` record of kind `identity.v1` resolves to its key, see below); what is gone is the ability to own objects by a key that has no name record. **The single exception is the genesis anchor**: the mode objects of the genesis submission (`/sys/names/sys`, and in Mode B the domain and `dnssec` objects; see the [Genesis Specification](./SBO%20Genesis%20Specification.md#bootstrap-window)) are self-certifying — `/sys/names/sys` is the record that creates the name it is owned by — and are validated structurally rather than by owner resolution. Rationale: a key-only owner has no record to rotate, recover, transfer or govern, and the fallback made every malformed owner silently become "the signer".
 
 ### Identity comparison
 
@@ -103,7 +104,7 @@ resolve_controller(ref, seen = {}):
     if ref is a bare email (exactly one "@", lowercase domain):
         return EmailController(ref)            # proven via attribution
 
-    if ref looks like a key (algorithm-prefixed, e.g. ed25519:<hex>) or is malformed:
+    if ref looks like a key (algorithm-prefixed, e.g. mldsa44:<hex>) or is malformed:
         return Unresolved                      # bare-key owners are not references (genesis excepted)
 
     # ref names a record under /sys/names/
@@ -171,7 +172,7 @@ The controlling email is the object's **`Owner`** header, not a payload field. (
 ### SBO Message
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /sys/names/
 ID: alice
@@ -179,7 +180,7 @@ Type: object
 Content-Type: application/json
 Content-Schema: identity.email.v1
 Owner: alice@gmail.com
-Public-Key: ed25519:<EPHEMERAL_KEY>
+Public-Key: mldsa44:<EPHEMERAL_KEY>
 Auth-Cert: <browserid certificate binding EPHEMERAL_KEY to alice@gmail.com>
 Signature: <envelope signature>
 
@@ -211,7 +212,7 @@ All such identities use `Content-Type: application/jwt` and `Content-Schema: ide
 {
   "iss": "self" | "domain:<domain>",
   "sub": "<identifier>",
-  "public_key": "ed25519:<hex>",
+  "public_key": "mldsa44:<hex>",
   "profile": "/path/to/profile",
   "iat": 1703001234
 }
@@ -228,6 +229,7 @@ All such identities use `Content-Type: application/jwt` and `Content-Schema: ide
 ### Validation Rules
 
 1. `Public-Key` header MUST match `public_key` in the JWT payload.
+   The JWT header's `alg` MUST be the JWS name of the signing key's algorithm (`ML-DSA-44` for `mldsa44`, `PS256` for `rsa3072-pss-sha256`). A verifier takes the algorithm from the key and checks `alg` against it; it never selects a key or an algorithm by `alg`.
 2. If `iss: "self"`, the JWT MUST be signed by `public_key`.
 3. If `iss: "domain:<domain>"`, the JWT MUST be signed by the key from `/sys/domains/<domain>` (a repository root-of-trust domain — see below), and `sub` MUST be scoped to that domain.
 
@@ -276,7 +278,7 @@ giving up the email onramp.
 
 A `domain.v1` object at `/sys/domains/<domain>` establishes a domain as a **root of trust within a repository** — for example, in Mode B genesis, where the domain certifies the `sys` identity. It is a key-rooted identity for the domain, self-signed and pinned on chain.
 
-A `domain.v1` MAY additionally be **self-certifying**: its `public_key` is proven to control the DNS zone `<domain>` by a `dnssec.v1` evidence object (the `_browserid.<domain>` DNSSEC chain; see the [Authorization Specification](./SBO%20Authorization%20Specification.md#dnssec-evidence-auth-evidence)) whose every RRSIG window contains the domain object's inclusion time. This binds domain authority into **genesis validity**: whoever verifies the genesis block — a full replayer, or (in the trustless-proof future) the base case of a recursive state proof — thereby verifies the domain's DNSSEC proof against the genesis DA-block time, so domain authenticity no longer rests on trusting the out-of-band `_sbo` discovery record. The evidence is therefore read from the **genesis block** at genesis-verification time, not from mutable state — a later user-attribution refresh of `/sys/dnssec/<domain>` does not affect it. Certification is **point-in-time**: it attests control at the object's inclusion time (genesis, for a genesis-pinned root) and, because the object is immutable, needs no refresh. Detecting a domain's post-genesis **lapse, transfer, or key rotation** (a liveness property) is out of scope for this version; a future revision may add a refreshable liveness proof (cf. the self-authorizing `/sys/dnssec/` refresh used for user attribution).
+A `domain.v1` MAY additionally be **self-certifying**: its `public_key` is proven to control the DNS zone `<domain>` by a `dnssec.v2` evidence object (a proof of the `_browserid.<domain>` record; see the [Authorization Specification](./SBO%20Authorization%20Specification.md#dnssec-evidence-auth-evidence)) whose every RRSIG window contains the domain object's inclusion time. This binds domain authority into **genesis validity**: whoever verifies the genesis block — a full replayer, or (in the trustless-proof future) the base case of a recursive state proof — thereby verifies the domain's DNSSEC proof against the genesis DA-block time, so domain authenticity no longer rests on trusting the out-of-band `_sbo` discovery record. The evidence is therefore read from the **genesis block** at genesis-verification time, not from mutable state — a later user-attribution refresh of `/sys/dnssec/<domain>` does not affect it. Certification is **point-in-time**: it attests control at the object's inclusion time (genesis, for a genesis-pinned root) and, because the object is immutable, needs no refresh. Detecting a domain's post-genesis **lapse, transfer, or key rotation** (a liveness property) is out of scope for this version; a future revision may add a refreshable liveness proof (cf. the self-authorizing `/sys/dnssec/` refresh used for user attribution).
 
 ### JWT Payload
 
@@ -284,7 +286,7 @@ A `domain.v1` MAY additionally be **self-certifying**: its `public_key` is prove
 {
   "iss": "self",
   "sub": "<domain>",
-  "public_key": "ed25519:<hex>",
+  "public_key": "mldsa44:<hex>",
   "iat": 1703001234
 }
 ```
@@ -294,7 +296,7 @@ A `domain.v1` MAY additionally be **self-certifying**: its `public_key` is prove
 1. `iss` MUST be `"self"`.
 2. `sub` MUST match the `ID` in the SBO envelope.
 3. The JWT MUST be signed by `public_key`, and the `Public-Key` header MUST match it.
-4. A domain object MAY carry DNSSEC self-certification. When present — via an `Auth-Evidence` reference on the domain message, or a `dnssec.v1` object at the conventional `/sys/dnssec/<domain>` path resolved *as-of this object's block* — a verifier MUST: validate the evidence chain to the pinned root KSK with every RRSIG window containing this object's inclusion time; and check that the provider key read from the `_browserid.<domain>` record **equals** this object's `public_key`. A domain object whose self-certification is present but fails MUST be rejected. Absence of self-certification falls back to the repository-scoped, genesis-pinned trust of a plain self-signed domain object.
+4. A domain object MAY carry DNSSEC self-certification. When present — via an `Auth-Evidence` reference on the domain message, or a `dnssec.v2` object at the conventional `/sys/dnssec/<domain>` path resolved *as-of this object's block* — a verifier MUST: validate the evidence at this object's inclusion time (Authorization Specification, DNSSEC Evidence: the named anchor, the bar, the latch, every RRSIG window containing the inclusion time); and check that the **key hash** of this object's `public_key` is in the proven `_browserid.<domain>` record. Such a key is an issuer key, so it MUST be `mldsa44`. A domain object whose self-certification is present but fails MUST be rejected. Absence of self-certification falls back to the repository-scoped, genesis-pinned trust of a plain self-signed domain object.
 
 ### Two senses of "domain" — do not conflate
 
@@ -302,10 +304,10 @@ A `domain.v1` MAY additionally be **self-certifying**: its `public_key` is prove
 |---|---|---|
 | Object | `domain.v1` at `/sys/domains/<domain>` (on chain) | None on chain |
 | Key | Self-signed; MAY be the **same key** as the domain's `_browserid` provider key | The provider's `_browserid` key |
-| Trust | On-chain, repository-scoped — and, when self-certifying, **DNSSEC-proven at the object's inclusion time** (point-in-time) | DNSSEC to the pinned DNS root KSK |
+| Trust | On-chain, repository-scoped — and, when self-certifying, **proven by evidence at the object's inclusion time** (point-in-time) | Evidence to the pinned DNS root KSK or attester key |
 | Role | Certifies repository-internal identities (`sys`) | Attributes user writes (`Auth-Cert`) |
 
-A single domain (e.g. `community.org`) MAY play both roles. It MAY keep them on **distinct keys**, or use a **single key** for both and mirror its `_browserid` DNSSEC proof on chain once (as a `dnssec.v1` object) to self-certify the root at genesis — the same object then also serves per-message user attribution (read as-of genesis for the root, current for users). Provider/email-domain keys are otherwise proven via DNSSEC per message and need not be mirrored on chain (see the [Authorization Specification](./SBO%20Authorization%20Specification.md)).
+A single domain (e.g. `community.org`) MAY play both roles. It MAY keep them on **distinct keys**, or use a **single key** for both and mirror its `_browserid` DNSSEC proof on chain once (as a `dnssec.v2` object) to self-certify the root at genesis — the same object then also serves per-message user attribution (read as-of genesis for the root, current for users). Provider/email-domain keys are otherwise proven via DNSSEC per message and need not be mirrored on chain (see the [Authorization Specification](./SBO%20Authorization%20Specification.md)).
 
 ## Community-Issued Identities (T1)
 
@@ -442,4 +444,5 @@ This makes an identity pseudonymous even to the issuer, with no trusted de-anony
 - [SBO Genesis Specification](./SBO%20Genesis%20Specification.md) — roots, domains, name policy
 - [SBO URI Specification](./SBO%20URI%20Specification.md) — references and discovery
 - RFC 7519: JSON Web Token (JWT)
-- RFC 8037: EdDSA Signatures in JOSE
+- FIPS 204: Module-Lattice-Based Digital Signature Standard (ML-DSA)
+- RFC 7518: JSON Web Algorithms (`PS256`)

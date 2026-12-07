@@ -1,5 +1,5 @@
 // One-off signed-wire builder (offline). Env:
-//   SYS_KEY_FILE (ed25519:<hex seed>), PAYLOAD_FILE, OUT_FILE, HLC_MS,
+//   SYS_KEY_FILE (mldsa44:<hex seed>), PAYLOAD_FILE, OUT_FILE, HLC_MS,
 //   OBJ_PATH (default /sys/policies/), OBJ_ID (default root),
 //   OBJ_SCHEMA (default policy.v2), OBJ_CT (default application/json).
 // Key-rooted (no Owner) — signer authorized via policy (admin grant or to:*).
@@ -10,7 +10,7 @@ fn env(k: &str, d: &str) -> String { std::env::var(k).unwrap_or_else(|_| d.to_st
 
 fn main() {
     let key_str = std::fs::read_to_string(std::env::var("SYS_KEY_FILE").unwrap()).unwrap();
-    let hex_seed = key_str.trim().strip_prefix("ed25519:").expect("ed25519: prefix");
+    let hex_seed = key_str.trim().strip_prefix("mldsa44:").expect("mldsa44: prefix");
     let seed = hex::decode(hex_seed).expect("hex seed");
     let arr: [u8; 32] = seed.try_into().expect("32-byte seed");
     let key = SigningKey::from_bytes(&arr);

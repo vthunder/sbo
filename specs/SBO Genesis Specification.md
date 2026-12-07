@@ -6,13 +6,14 @@ license: CC-BY-4.0
 
 # SBO Genesis Specification
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 Draft
 
 ## Changelog
 
+- **v0.6 (2026-12, typed keys)**: Keys are typed (`mldsa44:` in the examples). The Mode B opener is `dnssec.v2` evidence, from the DNS root or the attester, judged by the verifier's a-priori anchors because no `/sys/trust/*` object exists yet. `/sys/trust/attester` and `/sys/trust/dnssec-bar` join the genesis trust objects. Every v0.6 repository starts from a new genesis.
 - **v0.5 (2026-11, audit)**: Strict bootstrap rule (Q7): the only writes valid before a root policy exists are the mode objects of the genesis submission at the anchor, in order; everything after the root policy is validated normally (Q33). Self-certification is REQUIRED for Mode B (Q8). `genesisHash` is over the bytes as included on chain (Q35). `brokers.v1` is the object form `{ "brokers": [...] }` (Q2). More than one genesis at the anchor, or a `genesisHash` mismatch, halts sync (S19). The bootstrap window is defined precisely (S8).
 
 ## Overview
@@ -47,20 +48,29 @@ A domain is established first, then sys is certified by that domain.
 
 **Genesis block contains (in order):**
 ```
-1. POST /sys/dnssec/<domain>   → dnssec.v1 proof (REQUIRED)
+1. POST /sys/dnssec/<domain>   → dnssec.v2 evidence (REQUIRED)
 2. POST /sys/domains/<domain>  → self-certified domain identity
 3. POST /sys/names/sys         → domain-certified system identity
 4. POST /sys/policies/root     → root policy (signed by sys)
 ```
 
 **Mode B is self-certifying (REQUIRED).** Set the `domain.v1` key to the domain's
-`_browserid` provider key, and seed a `dnssec.v1` object at `/sys/dnssec/<domain>`
-(ordered **before** the domain object) carrying the `_browserid.<domain>` DNSSEC
-chain captured at genesis-authoring time — its RRSIG windows must bracket the
-genesis block time. The domain then certifies `sys` **and** is itself
+`_browserid` provider key (an `mldsa44` key whose key hash the record
+publishes), and seed a `dnssec.v2` object at `/sys/dnssec/<domain>` (ordered
+**before** the domain object) carrying evidence for `_browserid.<domain>`
+captured at genesis-authoring time — its RRSIG windows must bracket the
+genesis block time. An attester proof is valid for at most 7 days, so a
+genesis that opens with one must be included within that window. The domain then certifies `sys` **and** is itself
 DNSSEC-verifiable from state (see [Domain Objects](./SBO%20Identity%20Specification.md#domain-objects-domainv1), Validation Rule 4).
-A Mode B genesis without step 1, or whose `dnssec.v1` evidence does not prove the
+A Mode B genesis without step 1, or whose `dnssec.v2` evidence does not prove the
 `domain.v1` key under `_browserid.<domain>` at the genesis block time, is **invalid**.
+
+**Anchors for the opener.** The opener is judged before any `/sys/trust/*`
+object exists, so the verifier uses the anchors it holds a priori: the DNS root
+KSK, the protocol's bar (DNSSEC algorithm 18), and the attester keys it is
+configured with (browserid v2 Appendix B). Nothing in the submission can
+supply them: a genesis that named its own attester could certify any domain.
+From the next message on, evidence is judged by the on-chain anchors alone.
 A domain that cannot be DNSSEC-proven is a plain self-signed key, and a repository
 rooted in one is Mode A (the key, not the domain name, is the root of trust).
 
@@ -75,14 +85,14 @@ All identity and domain objects use JWT format as defined in [SBO Identity Speci
 ### Domain Object (Mode B only)
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /sys/domains/
 ID: example.com
 Type: object
 Content-Type: application/jwt
 Content-Schema: domain.v1
-Public-Key: ed25519:<DOMAIN_KEY>
+Public-Key: mldsa44:<DOMAIN_KEY>
 Signature: <signature>
 
 <JWT>
@@ -93,7 +103,7 @@ Signature: <signature>
 {
   "iss": "self",
   "sub": "example.com",
-  "public_key": "ed25519:<DOMAIN_KEY>",
+  "public_key": "mldsa44:<DOMAIN_KEY>",
   "iat": 1703001234
 }
 ```
@@ -107,14 +117,14 @@ Signature: <signature>
 
 **Mode A (self-signed):**
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /sys/names/
 ID: sys
 Type: object
 Content-Type: application/jwt
 Content-Schema: identity.v1
-Public-Key: ed25519:<SYS_KEY>
+Public-Key: mldsa44:<SYS_KEY>
 Signature: <signature>
 
 <JWT>
@@ -125,7 +135,7 @@ Signature: <signature>
 {
   "iss": "self",
   "sub": "sys",
-  "public_key": "ed25519:<SYS_KEY>",
+  "public_key": "mldsa44:<SYS_KEY>",
   "iat": 1703001234
 }
 ```
@@ -137,7 +147,7 @@ Signature: <signature>
 {
   "iss": "domain:example.com",
   "sub": "sys@example.com",
-  "public_key": "ed25519:<SYS_KEY>",
+  "public_key": "mldsa44:<SYS_KEY>",
   "iat": 1703001234
 }
 ```
@@ -151,14 +161,14 @@ JWT is signed by the domain key from `/sys/domains/example.com`.
 ### Root Policy (`/sys/policies/root`)
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /sys/policies/
 ID: root
 Type: object
 Content-Type: application/json
 Content-Schema: policy.v2
-Public-Key: ed25519:<SYS_KEY>
+Public-Key: mldsa44:<SYS_KEY>
 Signature: <signature>
 
 {
@@ -194,7 +204,9 @@ This policy is recommended but not required. Deployers may use different policie
 
 To authorize **email-rooted** identities (the default — see the [Identity Specification](./SBO%20Identity%20Specification.md)), a repository establishes two governance-maintained trust objects, defined in the [Authorization Specification](./SBO%20Authorization%20Specification.md):
 
-- `/sys/trust/dns-root` (`dns-root.v1`) — the pinned DNS root KSK history; the single anchor for DNSSEC attribution.
+- `/sys/trust/dns-root` (`dns-root.v1`) — the pinned DNS root KSK history; the anchor for real DNSSEC chains.
+- `/sys/trust/dnssec-bar` (`dnssec-bar.v1`) — the DNSSEC algorithms a real chain must use. Without it no real chain qualifies.
+- `/sys/trust/attester` (`attester.v1`) — the pinned attester key history; the anchor for every domain whose DNSSEC is below the bar. Without it no attester proof qualifies.
 - `/sys/trust/brokers` (`brokers.v1`) — recognized fallback brokers (optional; only needed to accept emails whose domain runs no provider). The payload is the **object form** `{ "brokers": ["broker.example"] }`, matching `dns-root.v1`, so per-broker fields can be added later; a bare JSON array is not a valid `brokers.v1` payload and parses to no brokers (fail closed).
 
 These are ordinary `sys`-signed objects (authorized by the `sys` key under the root policy), not specially-validated genesis objects. They SHOULD be established at genesis or immediately after, so email-rooted writes can be authorized from the start. In the genesis submission they MUST appear **after** `/sys/policies/root`, because they are validated by ordinary policy evaluation (see [Bootstrap Window](#bootstrap-window)). A repository that uses only key-rooted identities does not require them.
@@ -238,8 +250,9 @@ This is the only place in the protocol where an object is accepted without a pol
 1. /sys/dnssec/<domain>, /sys/domains/<domain>, /sys/names/sys, and /sys/policies/root
    are messages 1 to 4 of the genesis submission, in that order
 2. /sys/dnssec/<domain>:
-   - Valid dnssec.v1 evidence for _browserid.<domain>, verified against the pinned
-     DNS root KSK, with RRSIG windows that bracket the anchor block's inclusion time
+   - Valid dnssec.v2 evidence for _browserid.<domain>, verified against the verifier's
+     a-priori anchors (DNS root KSK and bar, or attester keys), with RRSIG windows
+     that bracket the anchor block's inclusion time
    - Proves the key named in step 3
 3. /sys/domains/<domain>:
    - Valid domain.v1 JWT with iss: "self"
@@ -460,7 +473,7 @@ After genesis, sys (or authorized identities per policy) can create additional d
 POST /sys/domains/other.com
 ```
 
-`/sys/domains/*` objects are **repository root-of-trust domains** (used to certify repository-internal identities such as `sys`). They are distinct from users' email-provider domains, which are attributed via DNSSEC. A domain's `_browserid` proof MAY be mirrored on chain **once**, as a `dnssec.v1` object under `/sys/dnssec/<domain>`, to **self-certify the repository root-of-trust domain** at genesis (see [Domain Objects](./SBO%20Identity%20Specification.md#domain-objects-domainv1)); per-message user-attribution evidence is otherwise not required to be stored on chain. See the two-senses-of-domain note in the [SBO Identity Specification](./SBO%20Identity%20Specification.md#domain-objects-domainv1).
+`/sys/domains/*` objects are **repository root-of-trust domains** (used to certify repository-internal identities such as `sys`). They are distinct from users' email-provider domains, which are attributed via DNSSEC. A domain's `_browserid` proof MAY be mirrored on chain **once**, as a `dnssec.v2` object under `/sys/dnssec/<domain>`, to **self-certify the repository root-of-trust domain** at genesis (see [Domain Objects](./SBO%20Identity%20Specification.md#domain-objects-domainv1)); per-message user-attribution evidence is otherwise not required to be stored on chain. See the two-senses-of-domain note in the [SBO Identity Specification](./SBO%20Identity%20Specification.md#domain-objects-domainv1).
 
 ### User Identity Claims
 

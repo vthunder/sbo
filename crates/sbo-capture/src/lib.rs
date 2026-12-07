@@ -574,8 +574,9 @@ mod tests {
 
     #[test]
     fn support_document_deserializes() {
+        let key = KeyPair::generate().public_key().to_typed();
         let doc: SupportDocument = serde_json::from_value(serde_json::json!({
-            "public-key": {"algorithm": "Ed25519", "publicKey": "5w9yzPdFp5kjZZLbYl4jaR6EeS9VYGDEakzAf-a8Q9E"},
+            "keys": [key],
             "authentication": "/auth",
             "provisioning": "/provision"
         }))

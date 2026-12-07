@@ -6,7 +6,7 @@ license: CC-BY-4.0
 
 # SBO Attestation Specification
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 Draft
@@ -56,7 +56,7 @@ Because the meaning lives in the `type` string and not in protocol logic, new cl
 An attestation is an ordinary SBO object stored **in the issuer's namespace** (see [Storage](#storage)):
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /moderators@community.org/attestations/alice/
 ID: role:moderator
@@ -64,7 +64,7 @@ Type: object
 Content-Type: application/json
 Content-Schema: attestation.v1
 Owner: moderators@community.org
-Public-Key: ed25519:<EPHEMERAL_KEY>
+Public-Key: mldsa44:<EPHEMERAL_KEY>
 Auth-Cert: <browserid certificate binding EPHEMERAL_KEY to moderators@community.org>
 Signature: <envelope signature>
 

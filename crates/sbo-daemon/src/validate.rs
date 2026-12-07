@@ -191,6 +191,28 @@ pub fn load_trust_anchors(state: &dyn StateView) -> TrustAnchors {
     anchors
 }
 
+/// The anchors the genesis submission is judged by. Nothing under
+/// `/sys/trust/` exists yet at that point, so what the state does not pin
+/// comes from the verifier: the protocol bar, and the attester keys in
+/// `BROWSERID_ATTESTER_KEYS` (comma-separated typed keys, the same setting
+/// evidence capture uses). An unparseable entry is skipped with an error.
+pub fn genesis_anchors(state_anchors: &TrustAnchors) -> TrustAnchors {
+    let keys: Vec<sbo_core::browserid_core::PublicKey> = std::env::var(sbo_capture::ATTESTER_KEYS_ENV)
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| match sbo_core::browserid_core::PublicKey::parse(s) {
+            Ok(k) => Some(k),
+            Err(e) => {
+                tracing::error!("{}: skipping an unparseable attester key ({e})", sbo_capture::ATTESTER_KEYS_ENV);
+                None
+            }
+        })
+        .collect();
+    state_anchors.clone().with_a_priori(&keys)
+}
+
 /// The latch (Authorization Spec, DNSSEC Evidence, condition 3): attester
 /// evidence for `domain` is unusable at `at` while `/sys/dnssec/<domain>`
 /// holds a live real-root proof. `evidence` is returned unless latched.

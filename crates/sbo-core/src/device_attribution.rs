@@ -13,7 +13,7 @@
 //!
 //! 1. Parse the bundle into an [`AccessPresentation`].
 //! 2. Validate `auth_evidence` (RFC 9102 DNSSEC proof) offline against the
-//!    pinned IANA root and extract the `_browserid.<iss>` provider Ed25519 key
+//!    pinned IANA root and extract the `_browserid.<iss>` provider key hashes
 //!    plus the proof's RRSig window — exactly as the legacy path does, reusing
 //!    [`crate::attribution::extract_provider_key`]. `iss` is the access cert's
 //!    issuer.

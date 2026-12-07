@@ -145,7 +145,7 @@ fn d13_uppercase_domain_is_not_a_valid_identity_reference() {
 }
 
 /// D14 (Low): an object id containing `:` (legal: `role:moderator`,
-/// `ed25519:…`) is mis-split by `SboRawUri::creator`/`id`, which treat the
+/// `mldsa44:…`) is mis-split by `SboRawUri::creator`/`id`, which treat the
 /// part before the first `:` as a creator prefix; and the URI layer has no
 /// percent-decoding, so a percent-encoded id does not round-trip to its
 /// decoded form.

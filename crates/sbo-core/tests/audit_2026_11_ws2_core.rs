@@ -1,6 +1,6 @@
 //! Security audit 2026-11, WS2 — conformance RUNNER for `sbo-core`
 //! (wire parser + signature verification, batch splitter, identifier grammar,
-//! identity resolution, ed25519 wrapper, the daemon's object_hash rule).
+//! identity resolution, signature wrapper, the daemon's object_hash rule).
 //!
 //! Reads `conformance/*.json` and judges every vector with sbo-core. Vectors
 //! that disagree with the spec's verdict today are listed in an
@@ -179,7 +179,7 @@ fn identity_vectors_core_resolution_and_email_split() {
         let reference = v["reference"].as_str().unwrap();
         let name = v["name_record_for"].as_str().unwrap().to_string();
         let lookup = move |n: &str| -> Option<NameRecord> {
-            if n == name { Some(NameRecord::KeyRooted("ed25519:aa".into())) } else { None }
+            if n == name { Some(NameRecord::KeyRooted("mldsa44:aa".into())) } else { None }
         };
         let c = resolve_controller(reference, &lookup, 8, Some(pd));
         let via_record = matches!(c, Controller::Key(_));

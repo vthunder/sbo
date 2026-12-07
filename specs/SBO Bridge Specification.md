@@ -6,7 +6,7 @@ license: CC-BY-4.0
 
 # SBO Bridge Specification
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 **Aspirational — not implemented.** Draft.
@@ -48,7 +48,7 @@ Oracles are trusted to accurately attest to events on external chains. The bridg
 User transfers their object to the bridge namespace:
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: transfer
 Path: /alice/
 ID: punk-001
@@ -78,7 +78,7 @@ When user wants to return the asset:
 User transfers the object back with a burn proof:
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: transfer
 Path: /sys/bridge/ethereum/alice/
 ID: punk-001
@@ -111,7 +111,7 @@ User requests an attestation from a trusted oracle:
 User submits an `import` action that atomically creates both the registry entry and the NFT object:
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: import
 Origin: ethereum:0xbc4ca:1234
 Registry-Path: /sys/bridge/imported/eth-0xbc4ca-1234

@@ -1,6 +1,9 @@
 # Proposal: Typed keys, the DNSSEC bar, and attester evidence (SBO v0.6)
 
-Status: **Draft**, for review before applying to the normative specs.
+Status: **Applied** to the normative specs on the `v2` branch (2026-12-07),
+with one addition found while implementing: the Genesis Specification's
+"Anchors for the opener" (a Mode B genesis is judged by the verifier's
+a-priori anchors, since no `/sys/trust/*` object exists yet).
 Design and decisions: browserid-ng
 `docs/plans/2026-12-06-key-agility-and-attester-design-sketch.md`.
 Protocol side: browserid-ng `docs/specs/browserid-ng-protocol-v2-patch.md`

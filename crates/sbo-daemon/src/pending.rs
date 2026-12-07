@@ -172,7 +172,7 @@ mod tests {
             path: Path::parse(path).unwrap(),
             id: Id::new(id).unwrap(),
             creator: Id::new("alice@mingo.place").unwrap(),
-            owner: Id::new("ed25519:00").unwrap(),
+            owner: Id::new("alice").unwrap(),
             content_type: "application/json".to_string(),
             content_hash: ContentHash::sha256(b"{}"),
             payload: b"{}".to_vec(),

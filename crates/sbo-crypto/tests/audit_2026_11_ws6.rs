@@ -1,5 +1,5 @@
 //! Security audit 2026-11, WS6 — sbo-crypto side (trie domain separation,
-//! Ed25519 wrapper, KZG stub). `#[ignore]`d tests fail today and are the
+//! KZG stub). `#[ignore]`d tests fail today and are the
 //! acceptance tests for their fix. No production code changed.
 
 use sbo_crypto::trie::{compute_trie_root, verify_trie_proof, SparseTrie, TrieNode};

@@ -1,4 +1,4 @@
-//! One-off: capture the live DNSSEC proof for a domain and build a
+//! One-off: capture `dnssec.v2` evidence for a domain and build a
 //! `/sys/dnssec/<domain>` write stamped with a current-ms HLC, so it supersedes
 //! an existing on-chain proof (the `sbo domain evidence` preset uses hlc=None,
 //! which loses conflict resolution to any object that already carries an HLC).
@@ -20,11 +20,11 @@ async fn main() -> anyhow::Result<()> {
     let out = args.next().expect("usage: dnssec_hlc <domain> <out>");
 
     let resolver: SocketAddr = sbo_capture::DEFAULT_RESOLVER.parse()?;
-    println!("Capturing DNSSEC proof for _browserid.{domain} via {resolver} ...");
+    println!("Capturing evidence for _browserid.{domain} via {resolver} ...");
     let proof = sbo_capture::capture_evidence(resolver, &domain)
         .await
         .map_err(|e| anyhow::anyhow!("capture failed: {e}"))?;
-    println!("  ✓ proof: {} bytes", proof.len());
+    println!("  ✓ evidence: {} bytes", proof.len());
 
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let hlc = format!("{now_ms}.0");
@@ -42,7 +42,7 @@ async fn main() -> anyhow::Result<()> {
         object_type: ObjectType::Object,
         signing_key: key.public_key(),
         signature: sbo_core::crypto::Signature::unsigned(),
-        content_type: Some("application/octet-stream".to_string()),
+        content_type: Some("application/json".to_string()),
         content_hash: Some(ContentHash::sha256(&proof)),
         payload: Some(proof.clone()),
         owner: None,

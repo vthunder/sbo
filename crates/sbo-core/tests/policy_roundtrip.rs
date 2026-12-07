@@ -5,7 +5,7 @@
 use sbo_core::policy::Policy;
 
 const ROOT_POLICY: &str = r#"{
-  "roles": { "admin": [{ "key": "ed25519:3464f4e59cfb240f246618094a41c42ec0dbd4ea73f5cf645999c7938fcc62e4" }] },
+  "roles": { "admin": [{ "key": "mldsa44:3464f4e59cfb240f246618094a41c42ec0dbd4ea73f5cf645999c7938fcc62e4" }] },
   "grants": [
     { "to": "*", "can": ["create"], "on": "/sys/names/*" },
     { "to": "owner", "can": ["update", "delete"], "on": "/sys/names/*" },

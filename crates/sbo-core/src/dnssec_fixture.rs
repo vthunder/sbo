@@ -159,6 +159,11 @@ impl SyntheticRoot {
         TrustAnchors::default().with_dns_root(Vec::new()).with_attester(vec![self.root_ksk(0, None)])
     }
 
+    /// This key as the typed key a verifier is configured with for an attester.
+    pub fn attester_key(&self) -> browserid_core::PublicKey {
+        browserid_core::PublicKey::new(browserid_core::Algorithm::MlDsa44, &self.key.dnskey().pubkey).expect("an ML-DSA zone key")
+    }
+
     /// Attester evidence for `_browserid.<domain>` = `record`: this key acts
     /// as the attester's zone key and signs the TXT directly.
     pub fn attester_evidence(&self, domain: &str, record: &ProviderRecord, inception: i64, expiration: i64) -> Vec<u8> {

@@ -6,7 +6,7 @@ license: CC-BY-4.0
 
 # SBO NFT Schema: `nft.v1`
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 Draft

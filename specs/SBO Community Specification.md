@@ -6,7 +6,7 @@ license: CC-BY-4.0
 
 # SBO Community Specification
 
-**Part of SBO Protocol v0.5**
+**Part of SBO Protocol v0.6**
 
 ## Status
 Draft
@@ -49,7 +49,7 @@ The two layouts **may coexist in one repository**: a `/sys/community` descriptor
 ### Envelope
 
 ```
-SBO-Version: 0.5
+SBO-Version: 0.6
 Action: post
 Path: /sys/
 ID: community

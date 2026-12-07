@@ -17,7 +17,8 @@ double as the open ledger for these layers.
 | `batch.json` | a DA submission: parse-as-unit, sequential apply (Q4 rules 1, 2, 3, 5) | 6 | sbo-core `parse_batch`, daemon sequential validate + apply |
 | `identifiers.json` | id / path / action / type grammar | 50 | sbo-types, sbo-core `message`, sbo-wasm |
 | `identity.json` | identity comparison and domain extraction (Q5) | 18 | sbo-core `resolve_controller`, `dns::parse_email` |
-| `ed25519.json` | signature acceptance (canonical S, small-order keys, lengths) | 7 | sbo-core wrapper, sbo-crypto wrapper, sbo-wasm |
+| `signatures.json` | signature acceptance for `mldsa44` and `rsa3072-pss-sha256` (exact key and signature lengths, unknown and removed algorithms, cross-algorithm confusion) | 13 | sbo-core, sbo-wasm |
+| `rsa-pss-frozen.json` | one RSA-PSS key and signature made by WebCrypto, frozen; the generator copies it into `signatures.json` | 1 | (input to the generator) |
 | `trie.json` | state-trie roots (v2: domain separation, object-versus-container) | 5 | sbo-crypto `SparseTrie`, `PartialTrie`, `compute_trie_root`; daemon `StateDb` |
 | `lww.json` | last-writer-wins pairs incl. missing HLC | 8 | daemon `lww_admits`, `overlay_wins`, `reconcile_applied` |
 | `checkpoint.json` | `checkpoint.v1` claim parsing (`state_root` form) | 5 | daemon `claim_from_message` |
@@ -30,4 +31,6 @@ checks `git diff` is empty afterwards):
 
     cargo test -p sbo-core --test audit_2026_11_ws2_generate -- --ignored
 
-`identifiers.json`, `identity.json` and `lww.json` are hand-authored.
+`identifiers.json`, `identity.json`, `lww.json` and `rsa-pss-frozen.json` are
+hand-authored. `lww.json` names its signers symbolically (`A` orders before
+`B`); a runner substitutes real keys.

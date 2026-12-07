@@ -1073,7 +1073,7 @@ impl SyncEngine {
             // others are ordinary submissions and fail on occupied slots.
             if let Some(accepted) = genesis_accepted.get(&repo.id) {
                 if repo.expected_genesis.is_none()
-                    && sbo_core::Genesis::validate_at(&msgs, block_timestamp, &l2.anchors).is_ok()
+                    && sbo_core::Genesis::validate_at(&msgs, block_timestamp, &crate::validate::genesis_anchors(&l2.anchors)).is_ok()
                 {
                     let hash = sbo_core::ContentHash::sha256(payload).to_string();
                     if &hash != accepted {
@@ -1107,7 +1107,7 @@ impl SyncEngine {
             _ => {}
         }
 
-        let info = match sbo_core::Genesis::validate_at(&msgs, block_timestamp, &l2.anchors) {
+        let info = match sbo_core::Genesis::validate_at(&msgs, block_timestamp, &crate::validate::genesis_anchors(&l2.anchors)) {
             Ok(info) => info,
             Err(e) => {
                 if sbo_core::Genesis::is_candidate(&msgs) {

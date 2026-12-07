@@ -17,7 +17,7 @@
 //! Identities are pinned by **public key**, never by name: name/owner resolution
 //! runs through on-chain `/sys/names`, which during fast-sync came from the
 //! untrusted snapshot — trusting it would be circular. Signature verification is
-//! pure ed25519 with no on-chain dependency, so a pinned key is the only
+//! a plain signature with no on-chain dependency, so a pinned key is the only
 //! non-circular anchor. (Email-rooted attestors — verifiable via the DNSSEC
 //! chain without per-attestor pinning — are a separate follow-up.)
 
@@ -61,7 +61,7 @@ impl TrustPolicy {
         self.threshold > 0 && !self.attestors.is_empty()
     }
 
-    /// Build from config strings of the form `ed25519:<hex>`.
+    /// Build from config strings of the form `mldsa44:<hex>`.
     pub fn from_config(attestors: &[String], threshold: usize) -> Result<Self> {
         let keys = attestors
             .iter()
@@ -159,7 +159,7 @@ pub struct PendingAnchor {
     pub block: u64,
     /// Hex of the snapshot's computed root `R` that attestors must agree on.
     pub state_root: String,
-    /// Pinned attestor keys (`ed25519:<hex>`).
+    /// Pinned attestor keys (`mldsa44:<hex>`).
     pub attestors: Vec<String>,
     pub threshold: usize,
 }
@@ -219,7 +219,7 @@ pub struct TrustGate {
     state_dir: PathBuf,
     anchor: Option<PendingAnchor>,
     policy: TrustPolicy,
-    /// Distinct pinned keys observed backing the anchor root, as `ed25519:<hex>`.
+    /// Distinct pinned keys observed backing the anchor root, as `mldsa44:<hex>`.
     backers: HashSet<String>,
     promoted: bool,
 }

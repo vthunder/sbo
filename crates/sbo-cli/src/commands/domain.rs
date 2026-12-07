@@ -81,7 +81,8 @@ pub async fn create(
     Ok(())
 }
 
-/// Capture an RFC 9102 DNSSEC proof of `_browserid.<domain>` and build the
+/// Capture evidence for `_browserid.<domain>` (the real chain when it meets the
+/// bar, else the attester's proof, with the issuer's keys) and build the
 /// self-authenticating `/sys/dnssec/<domain>` evidence object (dnssec.v2). The
 /// L2 attribution verifier consults this when a write carries no inline
 /// auth_evidence, so seeding it unblocks `<handle>@<domain>`-signed writes.
@@ -107,13 +108,13 @@ pub async fn evidence(
         .map_err(|e| anyhow::anyhow!("invalid resolver '{}': {}", resolver_str, e))?;
 
     println!(
-        "Capturing DNSSEC proof for _browserid.{} via {} ...",
+        "Capturing evidence for _browserid.{} via {} ...",
         domain_name, resolver_addr
     );
     let proof = sbo_capture::capture_evidence(resolver_addr, domain_name)
         .await
         .map_err(|e| anyhow::anyhow!("capture failed: {}", e))?;
-    println!("  ✓ RFC 9102 proof: {} bytes", proof.len());
+    println!("  ✓ dnssec.v2 evidence: {} bytes", proof.len());
 
     let wire = sbo_core::presets::set_dnssec(&signing_key, domain_name, &proof);
     std::fs::write(out, &wire)?;

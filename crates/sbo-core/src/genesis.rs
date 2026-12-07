@@ -64,11 +64,12 @@ pub struct Genesis;
 
 impl Genesis {
     /// Validate the mode-object prefix of a genesis submission, with no
-    /// inclusion time and the library's built-in DNS root anchors. In Mode B
-    /// the DNSSEC proof is validated but its RRSIG window is not pinned to a
-    /// block; use [`Genesis::validate_at`] on the sync path.
+    /// inclusion time, the library's built-in DNS root anchors, the protocol
+    /// bar and no attester. In Mode B the evidence is validated but its RRSIG
+    /// window is not pinned to a block; use [`Genesis::validate_at`] on the
+    /// sync path.
     pub fn validate(messages: &[Message]) -> Result<GenesisInfo, GenesisError> {
-        Self::validate_at(messages, None, &TrustAnchors::with_brokers(Vec::new()))
+        Self::validate_at(messages, None, &TrustAnchors::default().with_a_priori(&[]))
     }
 
     /// Whether `messages` *looks like* a genesis submission (Genesis Spec
@@ -80,6 +81,9 @@ impl Genesis {
 
     /// Validate the mode-object prefix of a genesis submission at the anchor
     /// block's inclusion time `at` (when known) against `anchors`.
+    ///
+    /// No `/sys/trust/*` object exists when the genesis is judged, so
+    /// `anchors` are the verifier's own: see [`TrustAnchors::with_a_priori`].
     ///
     /// Returns the prefix length and what it established; the caller applies
     /// the prefix objects structurally and validates every later message by
@@ -415,6 +419,19 @@ mod tests {
         ));
         // Without the synthetic root pinned, the chain does not verify.
         assert!(Genesis::validate_at(&msgs, Some(t1), &TrustAnchors::with_brokers(Vec::new())).is_err());
+
+        // An attester proof opens a genesis for a verifier configured with
+        // that attester's key, and for no other verifier.
+        let attester = SyntheticRoot::generate();
+        let record = browserid_txt_for_sbo_key(&domain_key.public_key());
+        let proof = attester.attester_evidence(domain, &record, t0, t2);
+        let mut msgs = wire::parse_batch(&crate::presets::set_dnssec(&sys_key, domain, &proof)).unwrap();
+        msgs.extend(wire::parse_batch(&crate::presets::genesis_with_domain(&domain_key, &sys_key, domain)).unwrap());
+        let configured = TrustAnchors::default().with_a_priori(&[attester.attester_key()]);
+        assert!(Genesis::validate_at(&msgs, Some(t1), &configured).is_ok());
+        let elsewhere = TrustAnchors::default().with_a_priori(&[SyntheticRoot::generate().attester_key()]);
+        assert!(Genesis::validate_at(&msgs, Some(t1), &elsewhere).is_err());
+        assert!(Genesis::validate_at(&msgs, Some(t1), &TrustAnchors::default().with_a_priori(&[])).is_err());
     }
 
     #[test]
