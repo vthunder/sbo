@@ -1,7 +1,7 @@
 ---
 # sbo-f5e3
 title: 'Daemon refuses writes from hosted-domain identities: status list host is the delegated IdP, not the domain'
-status: in-progress
+status: completed
 type: bug
 priority: high
 created_at: 2026-12-07T19:54:15Z
@@ -23,10 +23,14 @@ Accept the status URI host when it is the authority OR the `host=` named in the 
 - [x] Dan approves the rule
 - [x] Carry the proven host alongside the authority key (extract_provider_key…, AuthorityKey)
 - [x] Test: delegated host accepted, any other host refused
-- [ ] Spec text
-- [ ] Release sbo, bump mingo's SBO_REV, deploy the daemon
-- [ ] pay and judge listings land on chain
+- [x] Spec text
+- [x] Release sbo, bump mingo's SBO_REV, deploy the daemon
+- [x] pay and judge listings land on chain
 
 ## Decision 2026-12-07 (Dan)
 
 Use the rule the verifier uses: once the proof shows whose keys speak for <domain>, <domain> vouches for <foo>@<domain>, wherever the signatures are served from. Implemented as the reference verifier's rule (browserid-verifier `uri_matches_issuer`): the list's host is the domain or the `host=` its DNSSEC-proven record names; the list is still verified under the domain's proven keys.
+
+## Summary of Changes
+
+status.rs: the authority's proven record host rides with its keys (authority_from_evidence); the submit gate accepts a list host that is the domain or that host (host_answers_for), as the reference verifier does. Released as sbo 7cf201d, deployed through mingo a457627. Verified in production: pay and judge (identities at sandmill.org, hosted by idp.browserid.me) posted their provider listings and the index shows providers=2 at block 4244716.
