@@ -99,6 +99,12 @@ so they are out of the SSRF question; their trust posture is Q20 / WS7.
 
 ### 2.1 W5-1 — public bind with `*` CORS and the private-network header (High)
 
+> **Status 2026-12-07.** Q15 was revised from (a) to (b): the origin
+> allowlist and bearer described below were built and then removed, because
+> agents submit with neither. What remains of the remediation is the
+> per-source limiter and the removal of the private-network header in
+> public mode. See the decisions document, Q15.
+
 Every response carries `Access-Control-Allow-Origin: *` and
 `Access-Control-Allow-Private-Network: true`; the preflight for a cross-origin
 `POST /v1/submit` succeeds for any origin (pinned). On a loopback bind that

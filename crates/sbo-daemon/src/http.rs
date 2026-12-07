@@ -6,10 +6,8 @@
 //!   origin and the `Access-Control-Allow-Private-Network` header is set so a
 //!   public page may reach a daemon on `127.0.0.1`. No limits.
 //! - **public** — for a daemon bound on a routable address (da.sandmill.org
-//!   binds `0.0.0.0:5000`): CORS reflects only the configured origin
-//!   allowlist, the private-network header is never sent, every source is
-//!   rate-limited, and the spend route (`/v1/submit`) is admitted only for an
-//!   allowlisted browser `Origin` or an operator-configured bearer token.
+//!   binds `0.0.0.0:5000`): the private-network header is never sent and
+//!   every source is rate-limited. Any caller may read and submit.
 //!
 //! The mode is chosen from `[http]` in config (or derived from the bind
 //! address); binding a routable address in loopback mode is refused.
@@ -28,7 +26,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use tower_http::cors::{AllowOrigin, Any, CorsLayer};
+use tower_http::cors::{Any, CorsLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 use serde::{Deserialize, Serialize};
 
@@ -68,14 +66,6 @@ impl ApiError {
     /// 503 — reads refused while the fast-sync trust anchor is unverified.
     pub fn unavailable(msg: impl Into<String>) -> Self {
         Self { status: StatusCode::SERVICE_UNAVAILABLE, message: msg.into() }
-    }
-    /// 401 — public-mode spend route with no admissible origin or bearer.
-    pub fn unauthorized(msg: impl Into<String>) -> Self {
-        Self { status: StatusCode::UNAUTHORIZED, message: msg.into() }
-    }
-    /// 403 — public-mode spend route from a non-allowlisted origin.
-    pub fn forbidden(msg: impl Into<String>) -> Self {
-        Self { status: StatusCode::FORBIDDEN, message: msg.into() }
     }
     /// 429 — the per-source limiter refused the request.
     pub fn too_many_requests(msg: impl Into<String>) -> Self {
@@ -285,7 +275,7 @@ pub trait RepoApi: Send + Sync + 'static {
 
 
 // ===========================================================================
-// Exposure mode, origin/bearer admission and the per-source limiter (Q15)
+// Exposure mode and the per-source limiter (Q15, revised)
 // ===========================================================================
 
 /// How the HTTP surface is exposed (`[http] mode`).
@@ -294,8 +284,7 @@ pub trait RepoApi: Send + Sync + 'static {
 pub enum HttpMode {
     /// Localhost convenience server: open CORS, private-network header, no limits.
     Loopback,
-    /// Routable bind: origin allowlist, no private-network header, per-source
-    /// limits, submit gated on origin or bearer.
+    /// Routable bind: no private-network header, per-source limits.
     Public,
 }
 
@@ -319,56 +308,25 @@ impl Default for RateLimits {
 #[derive(Debug, Clone)]
 pub struct HttpOptions {
     pub mode: HttpMode,
-    /// Browser origins (scheme://host[:port]) that CORS reflects and that
-    /// may `POST /v1/submit`. Public mode only.
-    pub allowed_origins: Vec<String>,
-    /// Bearer tokens that admit a non-browser client to `/v1/submit`
-    /// (`Authorization: Bearer <token>`). Public mode only.
-    pub bearer_tokens: Vec<String>,
     pub limits: RateLimits,
+    /// The daemon sits behind one reverse proxy that overwrites
+    /// `X-Forwarded-For` with the caller's address: limit by that address
+    /// instead of the connection's (which is the proxy's, for everyone).
+    /// Off unless the operator says so, since a client reaching the daemon
+    /// directly could put anything in the header.
+    pub forwarded_for: bool,
 }
 
 impl HttpOptions {
     pub fn loopback() -> Self {
-        Self {
-            mode: HttpMode::Loopback,
-            allowed_origins: Vec::new(),
-            bearer_tokens: Vec::new(),
-            limits: RateLimits::default(),
-        }
+        Self { mode: HttpMode::Loopback, limits: RateLimits::default(), forwarded_for: false }
     }
 
-    pub fn public(allowed_origins: Vec<String>, bearer_tokens: Vec<String>) -> Self {
-        Self {
-            mode: HttpMode::Public,
-            allowed_origins,
-            bearer_tokens,
-            limits: RateLimits::default(),
-        }
-    }
-
-    /// `true` when `origin` (a request's `Origin` header value) is allowlisted.
-    /// Exact, case-insensitive match on the serialized origin.
-    fn origin_allowed(&self, origin: &str) -> bool {
-        self.allowed_origins.iter().any(|o| o.eq_ignore_ascii_case(origin))
-    }
-
-    /// `true` when `token` equals a configured bearer (constant-time per candidate).
-    fn bearer_allowed(&self, token: &str) -> bool {
-        self.bearer_tokens.iter().any(|t| ct_eq(t.as_bytes(), token.as_bytes()))
+    pub fn public() -> Self {
+        Self { mode: HttpMode::Public, limits: RateLimits::default(), forwarded_for: false }
     }
 }
 
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
 
 /// Token-bucket limiter keyed on the source address. The key is the
 /// **connection** address (`ConnectInfo`), never `X-Forwarded-For`: dokku's
@@ -422,11 +380,24 @@ impl Limiter {
 
 /// Router-wide context shared by the admission middleware.
 struct Guard {
-    options: HttpOptions,
     limiter: Limiter,
+    forwarded_for: bool,
 }
 
-fn source_ip(req: &axum::extract::Request) -> IpAddr {
+fn source_ip(req: &axum::extract::Request, forwarded_for: bool) -> IpAddr {
+    if forwarded_for {
+        // The proxy's own entry is the last one; anything before it came
+        // from the client and is not believed.
+        let forwarded = req
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .and_then(|v| v.trim().parse::<IpAddr>().ok());
+        if let Some(ip) = forwarded {
+            return ip;
+        }
+    }
     req.extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip())
@@ -437,10 +408,15 @@ fn is_spend_route(method: &Method, path: &str) -> bool {
     method == Method::POST && path == "/v1/submit"
 }
 
-/// Public-mode admission, in order: per-source limit (429), then for the
-/// spend route the origin/bearer gate (403 / 401). Reads are open to every
-/// principal but still limited. `/health` is exempt from the limiter so a
+/// Public-mode admission: the per-source limit (429), and nothing else. Any
+/// caller may read and may submit; a write is admitted or refused on its own
+/// evidence, by validation. `/health` is exempt from the limiter so a
 /// platform healthcheck never flaps under load.
+///
+/// Until 2026-12-07 `/v1/submit` also needed an allowlisted `Origin` or a
+/// bearer token (audit decision Q15 (a)). That shut out agents, which submit
+/// with neither, so the decision was changed to rate limits alone (Q15,
+/// revised).
 async fn public_admission(
     State(guard): State<Arc<Guard>>,
     req: axum::extract::Request,
@@ -451,38 +427,10 @@ async fn public_admission(
         return next.run(req).await;
     }
     let spend = is_spend_route(req.method(), &path);
-    if !guard.limiter.admit(source_ip(&req), spend) {
+    if !guard.limiter.admit(source_ip(&req, guard.forwarded_for), spend) {
         return ApiError::too_many_requests("rate limit exceeded for this source").into_response();
     }
-    if spend {
-        if let Err(e) = admit_spend(&guard.options, req.headers()) {
-            return e.into_response();
-        }
-    }
     next.run(req).await
-}
-
-/// The Q15 spend gate: a configured bearer admits any client; otherwise a
-/// browser `Origin` must be allowlisted (403 when it is not), and a request
-/// with no `Origin` at all needs the bearer (401).
-fn admit_spend(options: &HttpOptions, headers: &axum::http::HeaderMap) -> Result<(), ApiError> {
-    if let Some(token) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    {
-        if options.bearer_allowed(token.trim()) {
-            return Ok(());
-        }
-        return Err(ApiError::unauthorized("bearer token not recognized"));
-    }
-    match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        Some(origin) if options.origin_allowed(origin) => Ok(()),
-        Some(_) => Err(ApiError::forbidden("origin is not allowlisted for /v1/submit")),
-        None => Err(ApiError::unauthorized(
-            "/v1/submit needs an allowlisted Origin or `Authorization: Bearer <token>`",
-        )),
-    }
 }
 
 /// Create the HTTP router in loopback mode (today's localhost behaviour).
@@ -527,16 +475,15 @@ pub fn create_router_with<S: RepoApi>(state: HttpState<S>, options: HttpOptions)
             routes.layer(cors).layer(private_network)
         }
         HttpMode::Public => {
-            let origins: Vec<HeaderValue> = options
-                .allowed_origins
-                .iter()
-                .filter_map(|o| HeaderValue::from_str(o).ok())
-                .collect();
+            // Any origin may read and submit: the daemon holds no cookies or
+            // sessions, so a cross-origin page can do nothing a script
+            // outside a browser cannot. What a public server must not send
+            // is the private-network header (it is for loopback servers).
             let cors = CorsLayer::new()
-                .allow_origin(AllowOrigin::list(origins))
+                .allow_origin(Any)
                 .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-                .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]);
-            let guard = Arc::new(Guard { limiter: Limiter::new(options.limits), options });
+                .allow_headers([header::CONTENT_TYPE]);
+            let guard = Arc::new(Guard { limiter: Limiter::new(options.limits), forwarded_for: options.forwarded_for });
             routes
                 .layer(axum::middleware::from_fn_with_state(guard, public_admission))
                 .layer(cors)
@@ -734,19 +681,6 @@ pub async fn run_server<S: RepoApi>(
     options: HttpOptions,
 ) -> anyhow::Result<()> {
     tracing::info!("HTTP server listening on http://{} ({:?} mode)", bind, options.mode);
-    if options.mode == HttpMode::Public {
-        if options.allowed_origins.is_empty() && options.bearer_tokens.is_empty() {
-            tracing::warn!(
-                "HTTP public mode with no allowed_origins and no bearer_tokens: /v1/submit is refused for every caller"
-            );
-        } else {
-            tracing::info!(
-                "HTTP public mode: {} allowed origin(s), {} bearer token(s)",
-                options.allowed_origins.len(),
-                options.bearer_tokens.len()
-            );
-        }
-    }
     let router = create_router_with(state, options);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await?;

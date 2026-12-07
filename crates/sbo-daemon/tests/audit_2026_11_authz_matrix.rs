@@ -7,11 +7,13 @@
 //!
 //! - reads (`/v1/object`, `/v1/list`, `/v1/state-root`, `/v1/sync-points`,
 //!   `/v1/snapshot`, `/health`) stay open to every principal;
-//! - `/v1/submit` spends the node's TurboDA credit / resolver budget and is
-//!   admitted only for an operator-allowlisted browser origin or bearer;
+//! - `/v1/submit` is open to every principal too: a write is judged by
+//!   validation, and the spend is bounded by the per-source limit. (Q15 was
+//!   first decided as "allowlisted origin or bearer"; revised 2026-12-07,
+//!   because agents submit with neither.)
 //! - `/v1/dnssec` and the `/auth*` popup routes no longer exist (Q30, Q31);
-//! - CORS reflects only allowlisted origins (never `*`), and the
-//!   `Access-Control-Allow-Private-Network` header is not set in public mode;
+//! - the `Access-Control-Allow-Private-Network` header is not set in public
+//!   mode;
 //! - every route answers 429 under a per-source flood.
 //!
 //! Loopback mode (the localhost convenience server) keeps the pre-audit
@@ -116,14 +118,11 @@ impl RepoApi for MockState {
     }
 }
 
-const ALLOWED: &str = "https://mingo.place";
-const FOREIGN: &str = "https://evil.example";
-const BEARER: &str = "operator-token";
+const SITE: &str = "https://mingo.place";
 
-/// Public mode as the deployed daemon would configure it: one allowlisted
-/// origin and one bearer.
+/// Public mode as the deployed daemon runs it.
 fn public_options() -> HttpOptions {
-    HttpOptions::public(vec![ALLOWED.to_string()], vec![BEARER.to_string()])
+    HttpOptions::public()
 }
 
 fn router_with(state: MockState) -> axum::Router {
@@ -140,28 +139,21 @@ fn loopback_router() -> axum::Router {
     create_router(Arc::new(RwLock::new(MockState::default())))
 }
 
-/// Principals of the matrix. The daemon has no sessions or cookies; a caller
-/// is distinguished only by the browser `Origin` it carries (or none) and by
-/// an `Authorization: Bearer` it presents.
+/// Principals of the matrix. The daemon has no sessions, cookies or tokens; a
+/// caller is distinguished only by whether it carries a browser `Origin`.
 #[derive(Clone, Copy, Debug)]
 enum Principal {
-    /// Non-browser client, no `Origin` header (curl, the CLI, a proxy).
+    /// Non-browser client, no `Origin` header (curl, a CLI, an agent).
     Anonymous,
-    /// A web page on an origin the operator did NOT allowlist.
-    ForeignOrigin,
-    /// A web page on the operator's allowlisted origin (Q15: e.g. mingo.place).
-    AllowedOrigin,
-    /// Non-browser client presenting the operator's bearer token.
-    Bearer,
+    /// A web page, on any origin.
+    WebPage,
 }
 
 fn req(method: Method, uri: &str, who: Principal, body: Body) -> Request<Body> {
     let mut b = Request::builder().method(method).uri(uri);
     match who {
         Principal::Anonymous => {}
-        Principal::ForeignOrigin => b = b.header(header::ORIGIN, FOREIGN),
-        Principal::AllowedOrigin => b = b.header(header::ORIGIN, ALLOWED),
-        Principal::Bearer => b = b.header(header::AUTHORIZATION, format!("Bearer {BEARER}")),
+        Principal::WebPage => b = b.header(header::ORIGIN, SITE),
     }
     b.body(body).unwrap()
 }
@@ -178,7 +170,7 @@ const SUBMIT_BODY: &[u8] = b"SBO-Version: 0.6\nAction: post\n\n";
 
 #[tokio::test]
 async fn reads_are_open_to_every_principal() {
-    for who in [Principal::Anonymous, Principal::ForeignOrigin, Principal::AllowedOrigin, Principal::Bearer] {
+    for who in [Principal::Anonymous, Principal::WebPage] {
         for uri in [
             "/health",
             "/v1/object?path=/x/&id=y",
@@ -233,7 +225,7 @@ async fn auth_popup_routes_are_gone() {
 #[tokio::test]
 async fn dnssec_route_is_gone() {
     for r in [router(), loopback_router()] {
-        let resp = send(r, req(Method::GET, "/v1/dnssec?domain=a.test&needed_by=1", Principal::AllowedOrigin, Body::empty())).await;
+        let resp = send(r, req(Method::GET, "/v1/dnssec?domain=a.test&needed_by=1", Principal::WebPage, Body::empty())).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 }
@@ -282,7 +274,7 @@ async fn gated_submit_is_refused() {
         } else {
             create_router(state.clone())
         };
-        let resp = send(r, req(Method::POST, "/v1/submit", Principal::AllowedOrigin, Body::from(SUBMIT_BODY))).await;
+        let resp = send(r, req(Method::POST, "/v1/submit", Principal::WebPage, Body::from(SUBMIT_BODY))).await;
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "public={public}");
         assert_eq!(*state.read().await.submits.lock().unwrap(), 0, "public={public}");
     }
@@ -296,75 +288,37 @@ async fn gated_submit_is_refused() {
 /// is admitted to `/v1/submit`.
 #[tokio::test]
 async fn loopback_mode_every_principal_is_admitted_to_submit() {
-    for who in [Principal::Anonymous, Principal::ForeignOrigin, Principal::AllowedOrigin, Principal::Bearer] {
+    for who in [Principal::Anonymous, Principal::WebPage] {
         let resp = send(loopback_router(), req(Method::POST, "/v1/submit", who, Body::from(SUBMIT_BODY))).await;
         assert_eq!(resp.status(), StatusCode::OK, "{who:?}");
     }
 }
 
-/// AUDIT-2026-11 W5-1: in public mode a page on a non-allowlisted origin
-/// cannot spend the node's TurboDA credit (D38, Q15), and `submit()` is
-/// never reached.
+/// Q15, revised: public mode admits every principal to `/v1/submit` too.
+/// Agents submit with no `Origin` and no token; what bounds the spend is the
+/// per-source limit (`public_mode_flood_on_submit_hits_429`).
 #[tokio::test]
-async fn public_mode_submit_refuses_a_foreign_origin() {
-    let state = Arc::new(RwLock::new(MockState::default()));
-    let r = create_router_with(state.clone(), public_options());
-    let resp = send(r, req(Method::POST, "/v1/submit", Principal::ForeignOrigin, Body::from(SUBMIT_BODY))).await;
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-    assert_eq!(*state.read().await.submits.lock().unwrap(), 0);
+async fn public_mode_every_principal_is_admitted_to_submit() {
+    for who in [Principal::Anonymous, Principal::WebPage] {
+        let state = Arc::new(RwLock::new(MockState::default()));
+        let r = create_router_with(state.clone(), public_options());
+        let resp = send(r, req(Method::POST, "/v1/submit", who, Body::from(SUBMIT_BODY))).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{who:?}");
+        assert_eq!(*state.read().await.submits.lock().unwrap(), 1, "{who:?}");
+    }
 }
 
-/// AUDIT-2026-11 W5-1: an anonymous caller with no allowlisted origin and no
-/// bearer is refused in public mode (Q15: "origin or bearer").
+/// A bearer token is not a credential here any more: it neither admits nor
+/// refuses.
 #[tokio::test]
-async fn public_mode_submit_refuses_an_anonymous_caller_without_bearer() {
-    let state = Arc::new(RwLock::new(MockState::default()));
-    let r = create_router_with(state.clone(), public_options());
-    let resp = send(r, req(Method::POST, "/v1/submit", Principal::Anonymous, Body::from(SUBMIT_BODY))).await;
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(*state.read().await.submits.lock().unwrap(), 0);
-}
-
-/// The allowlisted origin keeps working in public mode.
-#[tokio::test]
-async fn public_mode_submit_admits_the_allowlisted_origin() {
-    let resp = send(router(), req(Method::POST, "/v1/submit", Principal::AllowedOrigin, Body::from(SUBMIT_BODY))).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-}
-
-/// Q15: the bearer is the knob for trusted non-browser clients; a wrong
-/// bearer is 401 and never falls through to the origin check.
-#[tokio::test]
-async fn public_mode_submit_admits_the_bearer_and_refuses_a_wrong_one() {
-    let resp = send(router(), req(Method::POST, "/v1/submit", Principal::Bearer, Body::from(SUBMIT_BODY))).await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bad = Request::builder()
+async fn public_mode_ignores_an_authorization_header() {
+    let r = Request::builder()
         .method(Method::POST)
         .uri("/v1/submit")
-        .header(header::ORIGIN, ALLOWED)
-        .header(header::AUTHORIZATION, "Bearer not-the-token")
+        .header(header::AUTHORIZATION, "Bearer anything")
         .body(Body::from(SUBMIT_BODY))
         .unwrap();
-    let resp = send(router(), bad).await;
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-}
-
-/// Public mode with an empty allowlist and no bearer refuses everyone — the
-/// operator must opt a client in; nothing is admitted by default.
-#[tokio::test]
-async fn public_mode_with_no_allowlist_refuses_every_submit() {
-    let r = create_router_with(
-        Arc::new(RwLock::new(MockState::default())),
-        HttpOptions::public(vec![], vec![]),
-    );
-    for who in [Principal::Anonymous, Principal::ForeignOrigin, Principal::AllowedOrigin, Principal::Bearer] {
-        let resp = send(r.clone(), req(Method::POST, "/v1/submit", who, Body::from(SUBMIT_BODY))).await;
-        assert!(
-            matches!(resp.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
-            "{who:?}: {}",
-            resp.status()
-        );
-    }
+    assert_eq!(send(router(), r).await.status(), StatusCode::OK);
 }
 
 // ---------------------------------------------------------------------------
@@ -375,14 +329,14 @@ async fn public_mode_with_no_allowlist_refuses_every_submit() {
 /// PNA header is on every response (the localhost convenience server).
 #[tokio::test]
 async fn loopback_mode_cors_is_star_and_private_network_header_is_always_set() {
-    let resp = send(loopback_router(), req(Method::GET, "/v1/state-root", Principal::ForeignOrigin, Body::empty())).await;
+    let resp = send(loopback_router(), req(Method::GET, "/v1/state-root", Principal::WebPage, Body::empty())).await;
     assert_eq!(resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "*");
     assert_eq!(resp.headers().get("access-control-allow-private-network").unwrap(), "true");
     // Preflight for a cross-origin POST succeeds for the foreign origin.
     let pre = Request::builder()
         .method(Method::OPTIONS)
         .uri("/v1/submit")
-        .header(header::ORIGIN, FOREIGN)
+        .header(header::ORIGIN, SITE)
         .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
         .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
         .body(Body::empty())
@@ -392,36 +346,25 @@ async fn loopback_mode_cors_is_star_and_private_network_header_is_always_set() {
     assert_eq!(resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "*");
 }
 
-/// AUDIT-2026-11 W5-1: public mode reflects only the configured allowlist; a
-/// foreign origin gets no `Access-Control-Allow-Origin` at all.
+/// Public mode answers any origin (the daemon holds nothing a cross-origin
+/// page could abuse), and its preflight never advertises the private-network
+/// header.
 #[tokio::test]
-async fn public_mode_cors_does_not_reflect_a_foreign_origin() {
-    let resp = send(router(), req(Method::GET, "/v1/state-root", Principal::ForeignOrigin, Body::empty())).await;
-    assert!(resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
-    let resp = send(router(), req(Method::GET, "/v1/state-root", Principal::AllowedOrigin, Body::empty())).await;
-    assert_eq!(resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), ALLOWED);
-}
-
-/// Public mode: the preflight for a cross-origin POST names only the
-/// allowlisted origin and never advertises the private-network header.
-#[tokio::test]
-async fn public_mode_preflight_reflects_only_the_allowlist() {
-    let pre = |origin: &str| {
-        Request::builder()
-            .method(Method::OPTIONS)
-            .uri("/v1/submit")
-            .header(header::ORIGIN, origin)
-            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
-            .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
-            .header("access-control-request-private-network", "true")
-            .body(Body::empty())
-            .unwrap()
-    };
-    let resp = send(router(), pre(ALLOWED)).await;
-    assert_eq!(resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), ALLOWED);
-    assert!(resp.headers().get("access-control-allow-private-network").is_none());
-    let resp = send(router(), pre(FOREIGN)).await;
-    assert!(resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+async fn public_mode_cors_is_open_without_the_private_network_header() {
+    let resp = send(router(), req(Method::GET, "/v1/state-root", Principal::WebPage, Body::empty())).await;
+    assert_eq!(resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "*");
+    let pre = Request::builder()
+        .method(Method::OPTIONS)
+        .uri("/v1/submit")
+        .header(header::ORIGIN, SITE)
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
+        .header("access-control-request-private-network", "true")
+        .body(Body::empty())
+        .unwrap();
+    let resp = send(router(), pre).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "*");
     assert!(resp.headers().get("access-control-allow-private-network").is_none());
 }
 
@@ -431,7 +374,7 @@ async fn public_mode_preflight_reflects_only_the_allowlist() {
 #[tokio::test]
 async fn public_mode_does_not_set_private_network_header() {
     for uri in ["/health", "/v1/state-root"] {
-        let resp = send(router(), req(Method::GET, uri, Principal::AllowedOrigin, Body::empty())).await;
+        let resp = send(router(), req(Method::GET, uri, Principal::WebPage, Body::empty())).await;
         assert!(resp.headers().get("access-control-allow-private-network").is_none(), "{uri}");
     }
 }
@@ -459,7 +402,7 @@ async fn public_mode_flood_on_submit_hits_429() {
     let r = create_router_with(state.clone(), public_options());
     let mut saw_429 = false;
     for _ in 0..500 {
-        let resp = send(r.clone(), req(Method::POST, "/v1/submit", Principal::AllowedOrigin, Body::from(SUBMIT_BODY))).await;
+        let resp = send(r.clone(), req(Method::POST, "/v1/submit", Principal::WebPage, Body::from(SUBMIT_BODY))).await;
         if resp.status() == StatusCode::TOO_MANY_REQUESTS {
             saw_429 = true;
             break;
@@ -470,7 +413,7 @@ async fn public_mode_flood_on_submit_hits_429() {
     assert!(served <= 60, "{served} submits reached submit() before the limiter fired");
     // Once the spend bucket is empty, a foreign origin sees 429 too (the
     // limiter is in front of the gate).
-    let resp = send(r.clone(), req(Method::POST, "/v1/submit", Principal::ForeignOrigin, Body::from(SUBMIT_BODY))).await;
+    let resp = send(r.clone(), req(Method::POST, "/v1/submit", Principal::WebPage, Body::from(SUBMIT_BODY))).await;
     assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -482,7 +425,7 @@ async fn public_mode_flood_on_reads_hits_429_but_health_is_exempt() {
     let r = router();
     let mut saw_429 = false;
     for _ in 0..2000 {
-        let resp = send(r.clone(), req(Method::GET, "/v1/state-root", Principal::AllowedOrigin, Body::empty())).await;
+        let resp = send(r.clone(), req(Method::GET, "/v1/state-root", Principal::WebPage, Body::empty())).await;
         if resp.status() == StatusCode::TOO_MANY_REQUESTS {
             saw_429 = true;
             break;
@@ -499,12 +442,46 @@ async fn public_mode_flood_on_reads_hits_429_but_health_is_exempt() {
 async fn public_mode_spend_and_read_budgets_are_independent() {
     let r = router();
     for _ in 0..100 {
-        let _ = send(r.clone(), req(Method::POST, "/v1/submit", Principal::AllowedOrigin, Body::from(SUBMIT_BODY))).await;
+        let _ = send(r.clone(), req(Method::POST, "/v1/submit", Principal::WebPage, Body::from(SUBMIT_BODY))).await;
     }
-    let resp = send(r.clone(), req(Method::POST, "/v1/submit", Principal::AllowedOrigin, Body::from(SUBMIT_BODY))).await;
+    let resp = send(r.clone(), req(Method::POST, "/v1/submit", Principal::WebPage, Body::from(SUBMIT_BODY))).await;
     assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
-    let resp = send(r.clone(), req(Method::GET, "/v1/state-root", Principal::AllowedOrigin, Body::empty())).await;
+    let resp = send(r.clone(), req(Method::GET, "/v1/state-root", Principal::WebPage, Body::empty())).await;
     assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// Behind a reverse proxy every connection comes from the proxy. With
+/// `forwarded_for` on, the budget is per forwarded address: one caller's
+/// flood leaves another's untouched. The client-supplied part of the header
+/// is not believed.
+#[tokio::test]
+async fn forwarded_for_gives_each_caller_behind_the_proxy_its_own_budget() {
+    let mut options = public_options();
+    options.forwarded_for = true;
+    options.limits.reads_per_minute = 5;
+    let r = create_router_with(Arc::new(RwLock::new(MockState::default())), options);
+    let get = |xff: &str| Request::builder().uri("/v1/state-root").header("x-forwarded-for", xff).body(Body::empty()).unwrap();
+    for _ in 0..5 {
+        assert_eq!(send(r.clone(), get("203.0.113.7")).await.status(), StatusCode::OK);
+    }
+    assert_eq!(send(r.clone(), get("203.0.113.7")).await.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(send(r.clone(), get("203.0.113.8")).await.status(), StatusCode::OK);
+    // A spoofed first entry does not buy a fresh budget: the proxy's entry is last.
+    assert_eq!(send(r.clone(), get("198.51.100.1, 203.0.113.7")).await.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Without the setting the header is ignored: a direct client cannot pick
+/// its own budget by sending one.
+#[tokio::test]
+async fn forwarded_for_is_ignored_unless_the_operator_turns_it_on() {
+    let mut options = public_options();
+    options.limits.reads_per_minute = 5;
+    let r = create_router_with(Arc::new(RwLock::new(MockState::default())), options);
+    let get = |xff: &str| Request::builder().uri("/v1/state-root").header("x-forwarded-for", xff).body(Body::empty()).unwrap();
+    for i in 0..5 {
+        assert_eq!(send(r.clone(), get(&format!("203.0.113.{i}"))).await.status(), StatusCode::OK);
+    }
+    assert_eq!(send(r.clone(), get("203.0.113.99")).await.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
 // ---------------------------------------------------------------------------
@@ -515,7 +492,7 @@ async fn public_mode_spend_and_read_budgets_are_independent() {
 async fn submit_body_over_two_mib_is_413() {
     // axum's default `DefaultBodyLimit` (2 MiB) applies to the `Bytes` extractor.
     let big = vec![b'x'; 3 * 1024 * 1024];
-    let resp = send(router(), req(Method::POST, "/v1/submit", Principal::AllowedOrigin, Body::from(big))).await;
+    let resp = send(router(), req(Method::POST, "/v1/submit", Principal::WebPage, Body::from(big))).await;
     assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
@@ -523,7 +500,7 @@ async fn submit_body_over_two_mib_is_413() {
 async fn empty_submit_is_400_and_never_reaches_the_repo() {
     let state = Arc::new(RwLock::new(MockState::default()));
     let r = create_router_with(state.clone(), public_options());
-    let resp = send(r, req(Method::POST, "/v1/submit", Principal::AllowedOrigin, Body::empty())).await;
+    let resp = send(r, req(Method::POST, "/v1/submit", Principal::WebPage, Body::empty())).await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert_eq!(*state.read().await.submits.lock().unwrap(), 0);
 }

@@ -1,16 +1,20 @@
-//! Security audit 2026-11, WS8 — PoC for W5-1 (D38, High), INVERTED after the
-//! fix (sbo-b4cx, Q15): a page on a foreign web origin could `POST /v1/submit`
-//! to a daemon bound on `0.0.0.0`, and the request reached `submit()`.
-//! Combined with `*` CORS and the Private-Network header, any site a user
-//! visited could spend the node's TurboDA credit for a write the repo admits.
-//! In public mode the preflight no longer names the foreign origin, the
-//! private-network header is never sent, and the POST is refused before
-//! `submit()`.
+//! Security audit 2026-11, WS8 — PoC for W5-1 (D38, High), after the fix
+//! (sbo-b4cx) and the 2026-12-07 revision of decision Q15.
+//!
+//! The finding: a page on any web origin could `POST /v1/submit` to a daemon
+//! bound on `0.0.0.0`, with no limit, and the daemon also sent the
+//! Private-Network header that lets a public page reach a loopback server.
+//!
+//! What holds now, in public mode: the Private-Network header is never
+//! sent, and submits from one source are bounded by the per-source limit.
+//! Who may submit is no longer restricted (Q15 was first "allowlisted origin
+//! or bearer"; agents submit with neither, so it became rate limits alone):
+//! a foreign page's write reaches `submit()` like anyone's, and is judged
+//! there.
 //!
 //! In-process: axum router from `create_router_with` in public mode, a mock
-//! `RepoApi` that records whether `submit()` ran and never touches the
-//! network, a counter instead of a DA submitter. No production host, no
-//! Avail, fake bytes. Backs `docs/security-audit-2026-11-ws8-pocs.md`.
+//! `RepoApi` that counts `submit()` calls, no network. Backs
+//! `docs/security-audit-2026-11-ws8-pocs.md`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -35,10 +39,15 @@ struct SpendCounter {
     last_len: AtomicUsize,
 }
 
-/// The deployed shape: public mode, mingo.place allowlisted, no bearer.
+/// The deployed shape: public mode, with a small submit budget so the bound
+/// is quick to reach.
 fn public_router(state: Arc<RwLock<SpendCounter>>) -> axum::Router {
-    create_router_with(state, HttpOptions::public(vec!["https://mingo.place".into()], vec![]))
+    let mut options = HttpOptions::public();
+    options.limits.spends_per_minute = SPEND_BUDGET;
+    create_router_with(state, options)
 }
+
+const SPEND_BUDGET: u32 = 3;
 
 #[async_trait::async_trait]
 impl RepoApi for SpendCounter {
@@ -69,11 +78,10 @@ impl RepoApi for SpendCounter {
     }
 }
 
-/// The CORS preflight for a cross-origin `POST /v1/submit` from a foreign
-/// origin is not granted in public mode: no `Access-Control-Allow-Origin`
-/// and no Private-Network header, so the browser never sends the real POST.
+/// The preflight for a cross-origin `POST /v1/submit` never carries the
+/// Private-Network header, whatever the origin.
 #[tokio::test]
-async fn poc_w5_1_cross_origin_preflight_is_refused() {
+async fn poc_w5_1_preflight_never_sends_the_private_network_header() {
     let state = Arc::new(RwLock::new(SpendCounter::default()));
     let resp = public_router(state)
         .oneshot(
@@ -88,41 +96,40 @@ async fn poc_w5_1_cross_origin_preflight_is_refused() {
         )
         .await
         .unwrap();
-
-    assert!(
-        resp.headers().get("access-control-allow-origin").is_none(),
-        "the preflight named the foreign origin: {:?}",
-        resp.headers().get("access-control-allow-origin")
-    );
     assert!(
         resp.headers().get("access-control-allow-private-network").is_none(),
         "the Private-Network header is what let a public page reach a loopback node",
     );
 }
 
-/// A cross-origin POST from a foreign origin never reaches `submit()`: the
-/// node spends nothing on it.
+/// A foreign page's submits reach `submit()`, but only up to the per-source
+/// budget: the rest answer 429 and spend nothing.
 #[tokio::test]
-async fn poc_w5_1_foreign_origin_submit_never_reaches_the_spend_path() {
+async fn poc_w5_1_a_flood_from_one_source_is_bounded() {
     let state = Arc::new(RwLock::new(SpendCounter::default()));
     let router = public_router(state.clone());
-
-    let body = b"SBO-Version: 0.6\n".to_vec();
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/v1/submit")
-                .header("origin", "https://evil.example")
-                .header("content-type", "application/octet-stream")
-                .body(Body::from(body.clone()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "cross-origin POST was served");
-    let count = state.read().await.submits.load(Ordering::SeqCst);
-    assert_eq!(count, 0, "submit() was reached by the foreign-origin POST");
-    assert_eq!(state.read().await.last_len.load(Ordering::SeqCst), 0);
+    let mut served = 0;
+    let mut limited = 0;
+    for _ in 0..(SPEND_BUDGET * 4) {
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/submit")
+                    .header("origin", "https://evil.example")
+                    .header("content-type", "application/octet-stream")
+                    .body(Body::from(b"SBO-Version: 0.6\n".to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        match resp.status() {
+            StatusCode::TOO_MANY_REQUESTS => limited += 1,
+            _ => served += 1,
+        }
+    }
+    assert_eq!(served, SPEND_BUDGET, "the budget is the number of submits served");
+    assert_eq!(limited, SPEND_BUDGET * 3);
+    assert_eq!(state.read().await.submits.load(Ordering::SeqCst), SPEND_BUDGET as usize);
 }

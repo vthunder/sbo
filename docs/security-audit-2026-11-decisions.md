@@ -267,6 +267,16 @@ private-network header, no limits), but da.sandmill.org binds it publicly.
 
 **Decided 2026-11-04 (Dan): (a).** Understood that an Origin allowlist only raises the bar (a proxy bypasses CORS); the per-source rate limit is the real bound on TurboDA spend, and a bearer is the knob for trusted non-browser clients.
 
+**Revised 2026-12-07 (Dan): (b).** The 2026-11-04 choice had people using
+the mingo web app in mind, not agents submitting to the daemon directly.
+Agents are a first-class use and carry neither a browser `Origin` nor an
+operator token, so the allowlist shut them out. Public mode now does rate
+limiting only: any caller may submit, a write is judged by validation, and
+the per-source limit bounds the spend. The `allowed_origins` and
+`bearer_tokens` settings are gone (a config that still has them loads; they
+are ignored). CORS answers any origin. Still in force from (a): no
+private-network header on a public bind, and the per-source limits.
+
 ### Q16. `/sys/dnssec/` rollback (D33)
 
 - (a) A refresh must not lower the current occupant's RRSIG expiration

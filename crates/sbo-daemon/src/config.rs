@@ -290,13 +290,11 @@ impl Default for TrustConfig {
 /// HTTP exposure (security audit 2026-11, Q15). `mode` defaults from the
 /// bind address: a loopback bind runs the localhost convenience server
 /// (open CORS, private-network header, no limits); any other bind is
-/// `public` (origin allowlist, no private-network header, per-source limits,
-/// `/v1/submit` gated on an allowlisted `Origin` or a bearer token).
+/// `public` (no private-network header, per-source limits; any caller may
+/// read and submit).
 /// Binding a routable address with `mode = "loopback"` is refused at start.
 ///
-/// Env overrides (`apply_env_overrides`): `SBO_HTTP_BIND`, `SBO_HTTP_MODE`,
-/// `SBO_HTTP_ALLOWED_ORIGINS` (comma-separated), `SBO_HTTP_BEARER_TOKENS`
-/// (comma-separated; keeps secrets out of the committed config).
+/// Env overrides (`apply_env_overrides`): `SBO_HTTP_BIND`, `SBO_HTTP_MODE`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HttpConfig {
     /// Listen address, `host:port`.
@@ -305,20 +303,19 @@ pub struct HttpConfig {
     /// `loopback` | `public`; derived from `bind` when unset.
     #[serde(default)]
     pub mode: Option<crate::http::HttpMode>,
-    /// Browser origins (`https://host[:port]`) CORS reflects and that may
-    /// `POST /v1/submit`. Public mode only.
-    #[serde(default)]
-    pub allowed_origins: Vec<String>,
-    /// Bearer tokens admitting non-browser clients to `/v1/submit`
-    /// (`Authorization: Bearer <token>`). Public mode only.
-    #[serde(default)]
-    pub bearer_tokens: Vec<String>,
     /// Per-source read budget (requests/minute, also the burst). Public mode only.
     #[serde(default = "default_reads_per_minute")]
     pub reads_per_minute: u32,
     /// Per-source `/v1/submit` budget (requests/minute, also the burst). Public mode only.
     #[serde(default = "default_spends_per_minute")]
     pub spends_per_minute: u32,
+    /// Set when the daemon is reachable only through one reverse proxy that
+    /// overwrites `X-Forwarded-For` (dokku's nginx does): the per-source
+    /// limits then count the caller's address, not the proxy's. Without it,
+    /// behind a proxy, every caller shares one budget. Public mode only.
+    /// Env override: `SBO_HTTP_FORWARDED_FOR`.
+    #[serde(default)]
+    pub forwarded_for: bool,
 }
 
 fn default_http_bind() -> String { "127.0.0.1:7890".to_string() }
@@ -330,10 +327,9 @@ impl Default for HttpConfig {
         Self {
             bind: default_http_bind(),
             mode: None,
-            allowed_origins: Vec::new(),
-            bearer_tokens: Vec::new(),
             reads_per_minute: default_reads_per_minute(),
             spends_per_minute: default_spends_per_minute(),
+            forwarded_for: false,
         }
     }
 }
@@ -366,21 +362,19 @@ impl HttpConfig {
         if mode == HttpMode::Loopback && !bind_is_loopback {
             return Err(crate::DaemonError::Config(format!(
                 "[http] mode = \"loopback\" but bind {} is not a loopback address; \
-                 set mode = \"public\" (with allowed_origins / bearer_tokens) or bind 127.0.0.1",
+                 set mode = \"public\" or bind 127.0.0.1",
                 self.bind
             )));
         }
         let mut opts = match mode {
             HttpMode::Loopback => HttpOptions::loopback(),
-            HttpMode::Public => HttpOptions::public(
-                self.allowed_origins.iter().map(|o| o.trim().trim_end_matches('/').to_string()).filter(|o| !o.is_empty()).collect(),
-                self.bearer_tokens.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
-            ),
+            HttpMode::Public => HttpOptions::public(),
         };
         opts.limits = RateLimits {
             reads_per_minute: self.reads_per_minute,
             spends_per_minute: self.spends_per_minute,
         };
+        opts.forwarded_for = mode == HttpMode::Public && self.forwarded_for;
         Ok(opts)
     }
 }
@@ -469,8 +463,7 @@ impl Config {
             if let Some(mode) = file_mode(path) {
                 if mode & 0o077 != 0 {
                     let holds_secret = parsed.turbo_da.api_key.is_some()
-                        || !parsed.turbo_da.repos.is_empty()
-                        || !parsed.http.bearer_tokens.is_empty();
+                        || !parsed.turbo_da.repos.is_empty();
                     if holds_secret {
                         return Err(crate::DaemonError::Config(format!(
                             "{} is mode {:o} but holds credentials; chmod 600 it",
@@ -560,9 +553,7 @@ impl Config {
         // Checkpoint/snapshot cadence — overridable at runtime so it can be tuned
         // (e.g. a faster cadence for testing) via `dokku config:set` + restart,
         // without rebuilding the image.
-        // HTTP exposure (Q15). SBO_HTTP_BIND predates [http] and keeps working;
-        // the allowlist and bearer tokens are env-settable so the public
-        // deploy config stays secret-free.
+        // HTTP exposure (Q15). SBO_HTTP_BIND predates [http] and keeps working.
         if let Ok(v) = var("SBO_HTTP_BIND") {
             if !v.trim().is_empty() {
                 self.http.bind = v.trim().to_string();
@@ -575,14 +566,8 @@ impl Config {
                 _ => self.http.mode,
             };
         }
-        let split = |v: String| -> Vec<String> {
-            v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
-        };
-        if let Ok(v) = var("SBO_HTTP_ALLOWED_ORIGINS") {
-            self.http.allowed_origins = split(v);
-        }
-        if let Ok(v) = var("SBO_HTTP_BEARER_TOKENS") {
-            self.http.bearer_tokens = split(v);
+        if let Ok(v) = var("SBO_HTTP_FORWARDED_FOR") {
+            self.http.forwarded_for = matches!(v.trim(), "1" | "true" | "yes" | "on");
         }
         if let Ok(v) = var("SBO_CHECKPOINT_ENABLED") {
             self.checkpoint.enabled = matches!(v.trim(), "1" | "true" | "yes" | "on");
@@ -698,23 +683,20 @@ endpoint = "https://staging.turbo-api.availproject.org"
 [http]
 # Listen address. A loopback bind runs the localhost convenience server (open
 # CORS, private-network header, no limits). Any other bind is "public" mode:
-# CORS reflects only allowed_origins, no private-network header, per-source
-# rate limits, and /v1/submit is admitted only for an allowed origin or a
-# bearer token. Env override: SBO_HTTP_BIND.
+# no private-network header and per-source rate limits; any caller may read
+# and submit. Env override: SBO_HTTP_BIND.
 bind = "127.0.0.1:7890"
 
 # Force the mode ("loopback" | "public"); derived from bind when unset.
 # A non-loopback bind with mode = "loopback" is refused at start.
 # mode = "public"
 
-# Public mode: browser origins that may read with CORS and POST /v1/submit.
-# Env override: SBO_HTTP_ALLOWED_ORIGINS="https://a.example,https://b.example"
-# allowed_origins = ["https://mingo.place"]
-
-# Public mode: bearer tokens for non-browser clients of /v1/submit
-# (Authorization: Bearer <token>). Prefer the env override so the secret
-# stays out of this file: SBO_HTTP_BEARER_TOKENS="tok1,tok2"
-# bearer_tokens = []
+# Public mode, behind ONE reverse proxy that overwrites X-Forwarded-For (as
+# dokku's nginx does): count the caller's address for the limits below, not
+# the proxy's. Without it every caller behind the proxy shares one budget.
+# Leave off when clients can reach the daemon directly.
+# Env override: SBO_HTTP_FORWARDED_FOR=1
+# forwarded_for = true
 
 # Public mode: per-source budgets (requests per minute; also the burst size).
 # reads_per_minute = 600
@@ -880,38 +862,29 @@ mod http_exposure_tests {
     }
 
     #[test]
-    fn public_mode_carries_the_allowlist_and_limits() {
-        let c = HttpConfig {
-            bind: "0.0.0.0:5000".into(),
-            allowed_origins: vec!["https://mingo.place/".into(), " ".into()],
-            bearer_tokens: vec!["tok".into()],
-            reads_per_minute: 10,
-            spends_per_minute: 2,
-            ..Default::default()
-        };
+    fn public_mode_carries_the_limits() {
+        let c = HttpConfig { bind: "0.0.0.0:5000".into(), reads_per_minute: 10, spends_per_minute: 2, ..Default::default() };
         let o = c.resolve().unwrap();
         assert_eq!(o.mode, HttpMode::Public);
-        assert_eq!(o.allowed_origins, vec!["https://mingo.place".to_string()]);
-        assert_eq!(o.bearer_tokens, vec!["tok".to_string()]);
         assert_eq!(o.limits.reads_per_minute, 10);
         assert_eq!(o.limits.spends_per_minute, 2);
     }
 
+    /// A config written for the old submit gate still loads; its allowlist
+    /// and tokens are ignored.
     #[test]
-    fn env_overrides_set_bind_mode_origins_and_tokens() {
+    fn the_retired_gate_settings_are_ignored_not_refused() {
+        let c: HttpConfig = toml::from_str("bind = \"0.0.0.0:5000\"\nallowed_origins = [\"https://mingo.place\"]\nbearer_tokens = [\"t\"]\n").unwrap();
+        assert_eq!(c.resolve().unwrap().mode, HttpMode::Public);
+    }
+
+    #[test]
+    fn env_overrides_set_bind_and_mode() {
         let mut c = Config::default();
         c.apply_overrides_from(
-            [
-                ("SBO_HTTP_BIND", "0.0.0.0:5000"),
-                ("SBO_HTTP_MODE", "public"),
-                ("SBO_HTTP_ALLOWED_ORIGINS", "https://a.example, https://b.example"),
-                ("SBO_HTTP_BEARER_TOKENS", "t1,t2"),
-            ]
-            .map(|(k, v)| (k.to_string(), v.to_string())),
+            [("SBO_HTTP_BIND", "0.0.0.0:5000"), ("SBO_HTTP_MODE", "public")].map(|(k, v)| (k.to_string(), v.to_string())),
         );
         assert_eq!(c.http.bind, "0.0.0.0:5000");
         assert_eq!(c.http.mode, Some(HttpMode::Public));
-        assert_eq!(c.http.allowed_origins, vec!["https://a.example", "https://b.example"]);
-        assert_eq!(c.http.bearer_tokens, vec!["t1", "t2"]);
     }
 }
