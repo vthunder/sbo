@@ -513,6 +513,12 @@ pub fn resolve_creator(msg: &Message, state: Option<&dyn StateView>, l2: &L2Cont
         return Ok(msg.id.clone());
     }
 
+    // Unowned evidence names no author; the domain it proves stands in
+    // (see `effective_owner_ref`).
+    if is_evidence_path(&msg.path) && matches!(msg.action, Action::Post) && msg.owner.is_none() {
+        return Ok(msg.id.clone());
+    }
+
     // The declared owner the signer was authorized against (step 2.5) is a
     // named identity the author controls; it stands in for an author with no
     // attribution and no name record of its own.
@@ -669,6 +675,13 @@ pub fn effective_owner_ref(msg: &Message) -> Result<String, String> {
         creator.as_str().to_string()
     } else if is_name_claim_path(&msg.path) && matches!(msg.action, Action::Post) {
         msg.id.as_str().to_string()
+    } else if is_evidence_path(&msg.path) && matches!(msg.action, Action::Post) {
+        // The second self-certifying form: `/sys/dnssec/<domain>` evidence,
+        // which any signer may post because the payload proves itself
+        // (Attribution Spec, self-authorizing evidence). Its owner is the
+        // domain it is evidence for. `validate_message` admits it only when
+        // the payload is valid evidence for that domain.
+        msg.id.as_str().to_string()
     } else {
         return Err("no owner: a write must name an Owner or Creator that is a name or an email (no signer-key fallback)".to_string());
     };
@@ -784,7 +797,34 @@ pub fn validate_message(
             && is_name_claim_path(&msg.path)
             && matches!(msg.action, Action::Post)
             && matches!(state.get_object(&msg.path, &msg.id), Ok(None));
-        if !self_certifying_claim {
+        // Unowned evidence is self-certifying too, but only on its merits:
+        // the payload must be valid evidence for the domain it is named
+        // after, at this block's inclusion time. Without this the daemon's
+        // own write-time refresh (a throwaway key, no identity) is refused
+        // and no attributed write can follow it.
+        let self_certifying_evidence =
+            msg.owner.is_none() && msg.creator.is_none() && is_evidence_path(&msg.path) && matches!(msg.action, Action::Post);
+        if self_certifying_evidence {
+            // Valid means: the chain verifies under the anchors in force,
+            // and its RRSIG window contains the inclusion time.
+            let valid = match (msg.payload.as_deref(), l2.inclusion_time) {
+                (Some(proof), Some(t)) => {
+                    sbo_core::attribution::verify_dnssec_proof_for_domain_with_anchors(proof, msg.id.as_str(), &l2.anchors, Some(t))
+                        .is_ok_and(|(inception, expiration)| inception <= t && t <= expiration)
+                }
+                _ => false,
+            };
+            if !valid {
+                return ValidationResult::Invalid {
+                    stage: ValidationStage::Attribution,
+                    reason: format!(
+                        "unowned write to /sys/dnssec/{} is not valid evidence for that domain at this block's time",
+                        msg.id.as_str()
+                    ),
+                };
+            }
+        }
+        if !self_certifying_claim && !self_certifying_evidence {
             if let Err(reason) = l2_authorize(msg, state, l2, &effective_owner) {
                 return ValidationResult::Invalid {
                     stage: ValidationStage::Attribution,
@@ -1158,6 +1198,11 @@ fn check_collection_config_grant(
 /// special-cased here — it is the general `(path, id)` rule.
 fn is_name_claim_path(path: &SboPath) -> bool {
     path.to_string().starts_with("/sys/names/")
+}
+
+/// `/sys/dnssec/`, where an object's id is the domain it is evidence for.
+fn is_evidence_path(path: &SboPath) -> bool {
+    path.to_string() == "/sys/dnssec/"
 }
 
 /// Validate a name claim. Uniqueness is now the general `(path, id)` rule (a

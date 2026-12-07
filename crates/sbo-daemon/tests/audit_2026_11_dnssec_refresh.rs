@@ -215,3 +215,54 @@ fn d33_refresh_cannot_carry_a_pre_rotation_dnskey_set() {
     pin_root(&db2, &root);
     assert!(is_valid(&validate(&db2, &dnssec_write(&k, &pre_rotation), T1 + 1)));
 }
+
+// ───────────────────────── the daemon's own refresh ─────────────────────────
+
+/// The write `/v1/submit` posts ahead of a client's message
+/// (`evidence::refresh_wire`): a throwaway key, no Owner, no name record. It
+/// is admitted on its merits, as an empty slot's first evidence and as a
+/// refresh of an occupied one, and it stays subject to the freshness rule.
+/// Found on a local chain: it was refused with "no owner", so no attributed
+/// write could follow once the on-chain evidence was stale or absent.
+#[test]
+fn the_daemons_unowned_refresh_is_admitted_on_its_merits() {
+    let root = SyntheticRoot::generate();
+    let txt = browserid_txt_for_sbo_key(&SigningKey::generate().public_key());
+    let dir = tempdir().unwrap();
+    let db = StateDb::open(dir.path()).unwrap();
+    put_root_policy(&db);
+    pin_root(&db, &root);
+    let refresh = |proof: Vec<u8>, domain: &str| {
+        let wire = sbo_daemon::evidence::refresh_wire(domain, proof);
+        sbo_core::wire::parse(&wire).unwrap()
+    };
+
+    // Into an empty slot.
+    let first = refresh(root.browserid_chain(DOMAIN, &txt, T0, T2), DOMAIN);
+    assert!(first.owner.is_none() && first.creator.is_none());
+    let r = validate(&db, &first, T1);
+    assert!(is_valid(&r), "{}", reason(&r));
+
+    // Over an occupant: newer is a refresh, older is a rollback.
+    put_obj(&db, "/sys/dnssec/", DOMAIN, Some("dnssec.v2"), "application/json", &root.browserid_chain(DOMAIN, &txt, T0, T2));
+    let r = validate(&db, &refresh(root.browserid_chain(DOMAIN, &txt, T0, T2 + 1), DOMAIN), T1);
+    assert!(is_valid(&r), "{}", reason(&r));
+    assert!(!is_valid(&validate(&db, &refresh(root.browserid_chain(DOMAIN, &txt, T0, T2 - 1), DOMAIN), T1)));
+
+    // Not evidence, evidence for another domain, evidence outside its window,
+    // evidence under an unpinned root: all refused.
+    assert!(!is_valid(&validate(&db, &refresh(b"{}".to_vec(), DOMAIN), T1)));
+    assert!(!is_valid(&validate(&db, &refresh(root.browserid_chain(DOMAIN, &txt, T0, T2 + 1), "other.example"), T1)));
+    assert!(!is_valid(&validate(&db, &refresh(root.browserid_chain(DOMAIN, &txt, T0, T2 + 1), DOMAIN), T2 + 200_000)));
+    let stranger_root = SyntheticRoot::generate();
+    assert!(!is_valid(&validate(&db, &refresh(stranger_root.browserid_chain(DOMAIN, &txt, T0, T2 + 1), DOMAIN), T1)));
+
+    // The exemption is for evidence only: an unowned write anywhere else, by
+    // the same kind of key, is still refused.
+    let k = SigningKey::generate();
+    let mut elsewhere = post(&k, "/notes/", "x", "note.v1", "application/json", b"{}");
+    elsewhere.owner = None;
+    elsewhere.sign(&k);
+    let r = validate(&db, &elsewhere, T1);
+    assert!(reason(&r).contains("no owner"), "{}", reason(&r));
+}
