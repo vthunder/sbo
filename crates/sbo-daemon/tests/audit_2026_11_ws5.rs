@@ -45,7 +45,7 @@ fn authority_keys(authority: &str) -> HashMap<String, sbo_daemon::status::Author
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    HashMap::from([(authority.to_string(), (sbo_core::browserid_core::IssuerKeys::from(kp.public_key()), now - 3600, now + 3600))])
+    HashMap::from([(authority.to_string(), (sbo_core::browserid_core::IssuerKeys::from(kp.public_key()), now - 3600, now + 3600, None))])
 }
 
 // ---------------------------------------------------------------------------
@@ -79,7 +79,9 @@ async fn status_fetch_never_dials_a_non_public_address() {
 /// AUDIT-2026-11 W5-4 / D52: for the IdP-issued certs the status URI host
 /// must equal the credential's authority (`iss`), so an access/config cert
 /// cannot point the gate at an arbitrary https host (browserid-ng W6-4
-/// class, I31). Warrants stay signer-chosen (their authority IS the host).
+/// class, I31). The one other host accepted is the `host=` the authority's
+/// proven record names (unit test in status.rs); this record names none.
+/// Warrants stay signer-chosen (their authority IS the host).
 #[tokio::test]
 async fn status_fetch_requires_uri_host_to_equal_the_authority() {
     let (addr, observed) = connection_observer(Duration::from_secs(3)).await;

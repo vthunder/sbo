@@ -789,10 +789,7 @@ impl RepoApi for DaemonState {
                         &format!("/sys/dnssec/{authority}"),
                     )
                     .and_then(|ev| {
-                        sbo_core::attribution::extract_provider_key_with_anchors(
-                            &ev, authority, &l2.anchors, Some(now),
-                        )
-                        .ok()
+                        sbo_daemon::status::authority_from_evidence(&ev, authority, &l2.anchors, now)
                     });
                     if let Some(key) =
                         self.status_checker.authority_key(authority, on_chain, &l2.anchors).await

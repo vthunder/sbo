@@ -27,10 +27,23 @@ use std::time::{Duration, Instant};
 use sbo_core::attribution::TrustAnchors;
 use sbo_core::browserid_core::{IssuerKeys, StatusListToken, StatusRef};
 
-/// An authority's proven issuer keys with the proof's RRSig validity window
-/// (UNIX seconds), as
-/// [`sbo_core::attribution::extract_provider_key_with_anchors`] returns them.
-pub type AuthorityKey = (IssuerKeys, i64, i64);
+/// An authority's proven issuer keys, the proof's RRSig validity window
+/// (UNIX seconds), and the serving host (`host=`) its proven record names.
+pub type AuthorityKey = (IssuerKeys, i64, i64, Option<String>);
+
+/// The proven authority for `authority` from evidence (the `dnssec.v2`
+/// payload): its keys, the proof's validity window, and the `host=` its
+/// proven `_browserid` record names, if any. The same proof that says whose
+/// keys speak for the domain says where the domain is served from.
+pub fn authority_from_evidence(
+    evidence: &[u8],
+    authority: &str,
+    anchors: &TrustAnchors,
+    at: i64,
+) -> Option<AuthorityKey> {
+    let p = sbo_core::attribution::verify_issuer_evidence(evidence, authority, anchors, Some(at)).ok()?;
+    Some((p.keys, p.inception, p.expiration, p.record.host))
+}
 
 /// How long a fetched list or support-document key is served from cache.
 const CACHE_TTL: Duration = Duration::from_secs(300);
@@ -58,6 +71,13 @@ fn uri_host(uri: &str) -> Option<&str> {
         hostport.split(':').next()?
     };
     (!host.is_empty()).then_some(host)
+}
+
+/// Whether `host` serves for `authority`: the domain itself, or the serving
+/// host its DNSSEC-proven record names.
+fn host_answers_for(host: &str, authority: &str, serving_host: Option<&str>) -> bool {
+    let serving = serving_host.map(|h| h.split(':').next().unwrap_or(h));
+    host.eq_ignore_ascii_case(authority) || serving.is_some_and(|h| host.eq_ignore_ascii_case(h))
 }
 
 /// Resolve the URI's host and require every address to be globally routable.
@@ -167,7 +187,7 @@ impl StatusChecker {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        if let Some((_, inception, expiration)) = &on_chain {
+        if let Some((_, inception, expiration, _)) = &on_chain {
             if now >= *inception && now <= *expiration {
                 return on_chain;
             }
@@ -182,8 +202,7 @@ impl StatusChecker {
         }
         let resolver: std::net::SocketAddr = sbo_capture::DEFAULT_RESOLVER.parse().ok()?;
         let proof = sbo_capture::capture_evidence(resolver, authority).await.ok()?;
-        let key =
-            sbo_core::attribution::extract_provider_key_with_anchors(&proof, authority, anchors, Some(now)).ok()?;
+        let key = authority_from_evidence(&proof, authority, anchors, now)?;
         if now < key.1 || now > key.2 {
             return None;
         }
@@ -277,7 +296,7 @@ impl StatusChecker {
         if !uri.starts_with("https://") {
             return Err(format!("status uri '{uri}' is not https"));
         }
-        let (key, inception, expiration) = keys
+        let (key, inception, expiration, serving_host) = keys
             .get(authority)
             .ok_or_else(|| format!("no on-chain DNSSEC evidence for status authority '{authority}'"))?;
         // The DNSSEC proof must be live NOW — this is a wall-clock gate, not
@@ -291,16 +310,20 @@ impl StatusChecker {
             return Err(format!("DNSSEC evidence for '{authority}' is outside its validity window"));
         }
         // W5-4 / D52: the status URI is attacker-authored (it rides in the
-        // presentation). Before any connection: the host must BE the
-        // credential's authority for the IdP-issued certs (a warrant's list
+        // presentation). Before any connection, for the IdP-issued certs the
+        // host must be one the authority's proven record answers for: the
+        // domain itself, or the `host=` that record names (a hosted domain's
+        // list lives at its provider). This is the reference verifier's rule
+        // (browserid-verifier `uri_matches_issuer`); the list is still
+        // verified under the domain's proven keys below. (A warrant's list
         // host is signer-chosen and already IS the authority by construction,
-        // see `presentation_status_refs`), and it must resolve only to
+        // see `presentation_status_refs`.) The host must also resolve only to
         // globally routable addresses — never loopback, private, link-local
         // or metadata ranges (browserid-ng H1 class).
         let host = uri_host(uri).ok_or_else(|| format!("status uri '{uri}' has no host"))?;
-        if label != "warrant" && !host.eq_ignore_ascii_case(authority) {
+        if label != "warrant" && !host_answers_for(host, authority, serving_host.as_deref()) {
             return Err(format!(
-                "{label} status uri host '{host}' is not the credential's authority '{authority}'"
+                "{label} status uri host '{host}' is not the credential's authority '{authority}' or the host its record names"
             ));
         }
         validate_status_host(uri).await?;
@@ -349,7 +372,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        HashMap::from([(authority.to_string(), (sbo_core::browserid_core::IssuerKeys::from(kp.public_key()), now - 3600, now + 3600))])
+        HashMap::from([(authority.to_string(), (sbo_core::browserid_core::IssuerKeys::from(kp.public_key()), now - 3600, now + 3600, None))])
     }
 
     #[tokio::test]
@@ -370,7 +393,7 @@ mod tests {
         let kp = sbo_core::browserid_core::KeyPair::generate();
         let keys = HashMap::from([(
             "browserid.me".to_string(),
-            (sbo_core::browserid_core::IssuerKeys::from(kp.public_key()), 0i64, 1i64), // window long past
+            (sbo_core::browserid_core::IssuerKeys::from(kp.public_key()), 0i64, 1i64, None), // window long past
         )]);
         let refs = vec![(
             "warrant",
@@ -420,6 +443,17 @@ mod tests {
         assert_eq!(uri_host("https://idp.test:8443/list?x=1"), Some("idp.test"));
         assert_eq!(uri_host("https://[::1]:8443/list"), Some("::1"));
         assert_eq!(uri_host("http://idp.test/list"), None);
+    }
+
+    #[test]
+    fn a_status_host_is_the_domain_or_the_host_its_record_names() {
+        assert!(host_answers_for("idp.test", "idp.test", None));
+        assert!(host_answers_for("IDP.test", "idp.test", None));
+        assert!(!host_answers_for("provider.test", "tenant.test", None), "no host= in the record");
+        assert!(host_answers_for("provider.test", "tenant.test", Some("provider.test")));
+        assert!(host_answers_for("provider.test", "tenant.test", Some("provider.test:8443")));
+        assert!(host_answers_for("tenant.test", "tenant.test", Some("provider.test")));
+        assert!(!host_answers_for("evil.test", "tenant.test", Some("provider.test")));
     }
 
     #[test]
