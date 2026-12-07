@@ -42,6 +42,16 @@ impl TurboDaClient {
     /// Submit raw data for the database on `app_id` (`None` = the default
     /// target), selecting that app's credentials (`TurboDaConfig::api_key_for`).
     pub async fn submit_raw_for(&self, app_id: Option<u32>, data: &[u8]) -> crate::Result<SubmissionResult> {
+        if let Some(local) = &self.config.local {
+            // No credentials on a local chain; the app id must be known, since
+            // there is no API key to imply it.
+            let app_id = app_id.or(self.config.app_id).ok_or_else(|| {
+                crate::DaemonError::TurboDa("local chain: no app id for this submission (set [turbo_da] app_id)".into())
+            })?;
+            let submission_id = crate::local_chain::LocalChain::open(local)?.submit(app_id, data)?;
+            tracing::info!("Submitted {} bytes to the local chain for app {}: {}", data.len(), app_id, submission_id);
+            return Ok(SubmissionResult { submission_id });
+        }
         let api_key = self
             .config
             .api_key_for(app_id)
@@ -102,6 +112,9 @@ impl TurboDaClient {
 
     /// Check submission status
     pub async fn get_submission_status(&self, submission_id: &str) -> crate::Result<serde_json::Value> {
+        if let Some(local) = &self.config.local {
+            return crate::local_chain::LocalChain::open(local)?.submission_status(submission_id);
+        }
         let api_key = self.config.api_key.as_ref().ok_or_else(|| {
             crate::DaemonError::TurboDa("TurboDA API key not configured".to_string())
         })?;

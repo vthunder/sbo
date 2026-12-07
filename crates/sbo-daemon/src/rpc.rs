@@ -45,8 +45,17 @@ impl RpcClient {
         Self { config, client: None, verbose, verbose_decode, debug_save_raw }
     }
 
+    /// The local chain this client reads in place of an RPC node, if the
+    /// daemon is configured with one.
+    fn local(&self) -> crate::Result<Option<crate::local_chain::LocalChain>> {
+        self.config.local.as_ref().map(crate::local_chain::LocalChain::open).transpose()
+    }
+
     /// Connect to the RPC endpoint
     pub async fn connect(&mut self) -> crate::Result<()> {
+        if self.config.local.is_some() {
+            return Ok(());
+        }
         let endpoint = self.config.endpoints.first().ok_or_else(|| {
             crate::DaemonError::Rpc("No RPC endpoints configured".to_string())
         })?;
@@ -85,6 +94,12 @@ impl RpcClient {
         block_number: u64,
         watched_app_ids: &[u32],
     ) -> crate::Result<Vec<u32>> {
+        if let Some(chain) = self.local()? {
+            let mut ids: Vec<u32> =
+                chain.block(block_number, watched_app_ids)?.transactions.iter().map(|t| t.app_id).collect();
+            ids.dedup();
+            return Ok(ids);
+        }
         let client = self.get_client().await?.clone();
         let block = client.block(block_number as u32);
 
@@ -121,6 +136,9 @@ impl RpcClient {
         block_number: u64,
         watched_app_ids: &[u32],
     ) -> crate::Result<BlockData> {
+        if let Some(chain) = self.local()? {
+            return chain.block(block_number, watched_app_ids);
+        }
         let client = self.get_client().await?.clone();
         let block = client.block(block_number as u32);
 
@@ -476,6 +494,9 @@ impl RpcClient {
 
     /// Get the latest finalized block number
     pub async fn get_finalized_head(&mut self) -> crate::Result<u64> {
+        if let Some(chain) = self.local()? {
+            return Ok(chain.head());
+        }
         let client = self.get_client().await?;
 
         let block = client.best().block_header()

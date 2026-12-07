@@ -25,6 +25,12 @@ pub struct LcManager {
 }
 
 impl LcManager {
+    /// The local chain this manager reads in place of a light client, if the
+    /// daemon is configured with one.
+    fn local(&self) -> crate::Result<Option<crate::local_chain::LocalChain>> {
+        self.config.local.as_ref().map(crate::local_chain::LocalChain::open).transpose()
+    }
+
     pub fn new(config: LightClientConfig) -> Self {
         Self {
             config,
@@ -61,6 +67,18 @@ impl LcManager {
 
     /// Get light client status
     pub async fn status(&self) -> crate::Result<LcStatus> {
+        if let Some(chain) = self.local()? {
+            // Every block at or below the head is final and "available".
+            let head = chain.head();
+            return Ok(LcStatus {
+                modes: vec!["local".to_string()],
+                app_id: None,
+                network: "local".to_string(),
+                latest_block: head,
+                available_first: 1,
+                available_last: head,
+            });
+        }
         let url = format!("http://127.0.0.1:{}/v2/status", self.config.http_port);
 
         let resp: serde_json::Value = self
@@ -105,6 +123,25 @@ impl LcManager {
     /// Subscribe to new finalized blocks
     pub fn subscribe_blocks(&self) -> watch::Receiver<u64> {
         let (tx, rx) = watch::channel(0u64);
+
+        if let Some(local) = self.config.local.clone() {
+            tokio::spawn(async move {
+                let mut last_block = 0u64;
+                loop {
+                    let mut pause = std::time::Duration::from_secs(2);
+                    if let Ok(chain) = crate::local_chain::LocalChain::open(&local) {
+                        pause = pause.min(std::time::Duration::from_millis(chain.block_time_ms().max(50)));
+                        let head = chain.head();
+                        if head > last_block {
+                            last_block = head;
+                            let _ = tx.send(head);
+                        }
+                    }
+                    tokio::time::sleep(pause).await;
+                }
+            });
+            return rx;
+        }
 
         let http_client = self.http_client.clone();
         let port = self.config.http_port;

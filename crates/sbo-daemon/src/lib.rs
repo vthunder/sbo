@@ -22,6 +22,7 @@ pub mod state_view;
 pub mod status;
 pub mod evidence;
 pub mod prover;
+pub mod local_chain;
 
 use thiserror::Error;
 

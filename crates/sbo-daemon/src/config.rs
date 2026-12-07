@@ -24,6 +24,10 @@ pub struct Config {
     pub trust: TrustConfig,
     #[serde(default)]
     pub http: HttpConfig,
+    /// A directory that stands in for Avail (development and rehearsals).
+    /// See [`crate::local_chain`]. Also set by `SBO_LOCAL_CHAIN=<dir>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_chain: Option<crate::local_chain::LocalChainConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,12 +50,18 @@ pub struct LightClientConfig {
     pub identity_file: Option<PathBuf>,
     pub http_port: u16,
     pub binary_path: Option<PathBuf>,
+    /// Set from `[local_chain]` when the config is loaded; never in the file.
+    #[serde(skip)]
+    pub local: Option<crate::local_chain::LocalChainConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcConfig {
     pub endpoints: Vec<String>,
     pub timeout_secs: u64,
+    /// Set from `[local_chain]` when the config is loaded; never in the file.
+    #[serde(skip)]
+    pub local: Option<crate::local_chain::LocalChainConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +78,9 @@ pub struct TurboDaConfig {
     /// `SBO_TURBO_DA_API_KEY_<app_id>` (see `apply_env_overrides`).
     #[serde(default)]
     pub repos: Vec<TurboDaRepoConfig>,
+    /// Set from `[local_chain]` when the config is loaded; never in the file.
+    #[serde(skip)]
+    pub local: Option<crate::local_chain::LocalChainConfig>,
 }
 
 /// One TurboDA credential, scoped to an Avail app id.
@@ -80,6 +93,10 @@ pub struct TurboDaRepoConfig {
 impl TurboDaConfig {
     /// The API key to submit with for `app_id` (`None` = the default target).
     pub fn api_key_for(&self, app_id: Option<u32>) -> Result<&str, String> {
+        // A local chain takes no credentials.
+        if self.local.is_some() {
+            return Ok("local-chain");
+        }
         if let Some(id) = app_id {
             if let Some(r) = self.repos.iter().find(|r| r.app_id == id) {
                 return Ok(&r.api_key);
@@ -384,17 +401,20 @@ impl Default for Config {
                 identity_file: None,
                 http_port: 7007,
                 binary_path: None,
+                local: None,
             },
             rpc: RpcConfig {
                 // avail-rust uses HTTP JSON-RPC, not WebSocket
                 endpoints: vec!["https://turing-rpc.avail.so/rpc".to_string()],
                 timeout_secs: 30,
+                local: None,
             },
             turbo_da: TurboDaConfig {
                 endpoint: "https://staging.turbo-api.availproject.org".to_string(),
                 api_key: None,
                 app_id: None,
                 repos: Vec::new(),
+                local: None,
             },
             alerts: AlertsConfig::default(),
             prover: ProverConfig::default(),
@@ -403,6 +423,7 @@ impl Default for Config {
             attest: AttestConfig::default(),
             trust: TrustConfig::default(),
             http: HttpConfig::default(),
+            local_chain: None,
         }
     }
 }
@@ -442,7 +463,21 @@ impl Config {
             Self::default()
         };
         config.apply_env_overrides();
+        config.propagate_local_chain();
         Ok(config)
+    }
+
+    /// Hand `[local_chain]` to the three clients that talk to the chain.
+    pub fn propagate_local_chain(&mut self) {
+        if let Some(local) = &self.local_chain {
+            tracing::warn!(
+                "LOCAL CHAIN at {}: no Avail, no data availability, no finality. Development only.",
+                local.dir.display()
+            );
+        }
+        self.light_client.local = self.local_chain.clone();
+        self.rpc.local = self.local_chain.clone();
+        self.turbo_da.local = self.local_chain.clone();
     }
 
     /// Assert that a secret-key file (`[checkpoint] key_file`, `[attest]
@@ -470,6 +505,12 @@ impl Config {
     fn apply_overrides_from(&mut self, vars: impl IntoIterator<Item = (String, String)>) {
         let vars: std::collections::BTreeMap<String, String> = vars.into_iter().collect();
         let var = |k: &str| vars.get(k).cloned().ok_or(());
+        if let Ok(dir) = var("SBO_LOCAL_CHAIN") {
+            if !dir.trim().is_empty() {
+                let block_time_ms = self.local_chain.as_ref().map_or(1000, |l| l.block_time_ms);
+                self.local_chain = Some(crate::local_chain::LocalChainConfig { dir: dir.trim().into(), block_time_ms });
+            }
+        }
         if let Ok(v) = var("SBO_DEFAULT_REPO") {
             let v = v.trim().to_string();
             self.daemon.default_repo = if v.is_empty() { None } else { Some(v) };
@@ -759,6 +800,7 @@ mod turbo_credentials_tests {
             api_key: Some("default-key".into()),
             app_id: default_app,
             repos: vec![TurboDaRepoConfig { app_id: 530, api_key: "key-530".into() }],
+            local: None,
         }
     }
 

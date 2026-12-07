@@ -77,6 +77,27 @@ enum Commands {
         #[arg(long)]
         trust_serving_node: bool,
     },
+    /// Work with the local chain (`[local_chain]` or `SBO_LOCAL_CHAIN`): a
+    /// directory that stands in for Avail. Development only.
+    LocalChain {
+        #[command(subcommand)]
+        command: LocalChainCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum LocalChainCommand {
+    /// Print the head block number.
+    Head,
+    /// Put a file on the chain as one submission (a genesis, for example)
+    /// and print the block it lands in.
+    Submit {
+        /// The app id the data is for.
+        #[arg(long)]
+        app_id: u32,
+        /// The file to submit.
+        file: PathBuf,
+    },
 }
 
 /// Verbose logging flags
@@ -1213,6 +1234,22 @@ async fn main() -> anyhow::Result<()> {
     match cli.command {
         Commands::Init => {
             init_config(&config_path, &config)?;
+        }
+        Commands::LocalChain { command } => {
+            let local = config.local_chain.as_ref().ok_or_else(|| {
+                anyhow::anyhow!("no local chain configured: set [local_chain] dir or SBO_LOCAL_CHAIN")
+            })?;
+            let chain = sbo_daemon::local_chain::LocalChain::open(local)?;
+            match command {
+                LocalChainCommand::Head => println!("{}", chain.head()),
+                LocalChainCommand::Submit { app_id, file } => {
+                    let data = std::fs::read(&file)?;
+                    let id = chain.submit(app_id, &data)?;
+                    let block = id.split('-').nth(1).unwrap_or("?");
+                    println!("submission {id}: {} bytes for app {app_id} in block {block}", data.len());
+                    println!("final in about {} ms", chain.block_time_ms());
+                }
+            }
         }
         Commands::Start { foreground, verbose, debug, prover, light } => {
             // Auto-create sample config if it doesn't exist

@@ -116,6 +116,8 @@ $ cat my-sbo-repo/sys/names/alice
 {"display_name":"Alice","public_key":"mldsa44:19d76fbd..."}
 ```
 
+To run without Avail, on one machine, see [docs/local-chain.md](docs/local-chain.md).
+
 Your data. Your filesystem. Verified against the blockchain.
 
 ### 5. Cross-Chain by Design
