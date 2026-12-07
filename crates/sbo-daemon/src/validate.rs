@@ -193,12 +193,12 @@ pub fn load_trust_anchors(state: &dyn StateView) -> TrustAnchors {
 
 /// The anchors the genesis submission is judged by. Nothing under
 /// `/sys/trust/` exists yet at that point, so what the state does not pin
-/// comes from the verifier: the protocol bar, and the attester keys in
-/// `BROWSERID_ATTESTER_KEYS` (comma-separated typed keys, the same setting
-/// evidence capture uses). An unparseable entry is skipped with an error.
+/// comes from the verifier: the protocol bar, and the reference attester's
+/// key, or the keys in `BROWSERID_ATTESTER_KEYS` when it is set
+/// (comma-separated typed keys, the same setting evidence capture uses). An
+/// unparseable entry is skipped with an error.
 pub fn genesis_anchors(state_anchors: &TrustAnchors) -> TrustAnchors {
-    let keys: Vec<sbo_core::browserid_core::PublicKey> = std::env::var(sbo_capture::ATTESTER_KEYS_ENV)
-        .unwrap_or_default()
+    let keys: Vec<sbo_core::browserid_core::PublicKey> = sbo_capture::attester_key_list()
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())

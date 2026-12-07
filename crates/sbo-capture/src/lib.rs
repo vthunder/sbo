@@ -143,6 +143,11 @@ pub fn provider_record_name(domain: &str) -> Result<Name, CaptureError> {
 pub const ATTESTER_ADDR_ENV: &str = browserid_dnssec::ATTESTER_ADDR_ENV;
 /// Environment variable: the pinned attester keys, comma-separated typed keys.
 pub const ATTESTER_KEYS_ENV: &str = browserid_dnssec::ATTESTER_KEYS_ENV;
+/// The pinned attester keys in use, comma-separated: [`ATTESTER_KEYS_ENV`],
+/// else the reference attester's key.
+pub fn attester_key_list() -> String {
+    browserid_dnssec::attester_key_list()
+}
 /// Environment variable, tests and local rehearsals only: fetch support
 /// documents over plain HTTP and from non-global addresses.
 pub const INSECURE_LOCAL_HOSTS_ENV: &str = "SBO_INSECURE_LOCAL_ISSUER_HOSTS_FOR_TESTS";
@@ -158,14 +163,10 @@ fn issuer_resolver(recursive: SocketAddr) -> Result<Arc<Resolver>, CaptureError>
     if let Some(r) = map.get(&recursive) {
         return Ok(r.clone());
     }
-    let trust = match std::env::var(ATTESTER_KEYS_ENV) {
-        Ok(list) => TrustConfig::from_key_list(&list).map_err(|e| CaptureError::Evidence(e.to_string()))?,
-        Err(_) => TrustConfig::default(),
-    };
-    let attester: Option<Arc<dyn ProofSource>> = match std::env::var(ATTESTER_ADDR_ENV) {
-        Ok(addr) => Some(Arc::new(TcpProofSource::from_host(&addr).map_err(CaptureError::Evidence)?)),
-        Err(_) => None,
-    };
+    // The reference attester unless the environment names another.
+    let trust = TrustConfig::from_key_list(&attester_key_list()).map_err(|e| CaptureError::Evidence(e.to_string()))?;
+    let attester: Option<Arc<dyn ProofSource>> =
+        Some(Arc::new(TcpProofSource::from_host(&browserid_dnssec::attester_addr()).map_err(CaptureError::Evidence)?));
     let real: Arc<dyn ProofSource> = Arc::new(TcpProofSource::new(recursive));
     let r = Arc::new(Resolver::new(trust, attester, Some(real)));
     map.insert(recursive, r.clone());
