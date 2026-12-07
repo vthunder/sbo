@@ -661,7 +661,7 @@ pub fn dnssec_self_auth_policy_entries() -> (serde_json::Value, serde_json::Valu
         "on": "/sys/dnssec/**",
         "require": {
             "schema": "dnssec.v2",
-            "content_type": "application/octet-stream",
+            "content_type": "application/json",
             "dnssec_proof": true
         }
     });
@@ -1354,5 +1354,16 @@ mod tests {
         assert_eq!(reaction.content_schema.as_deref(), Some("reaction.v1"));
     }
 
-}
 
+    /// The self-authorizing policy fragment must admit the object
+    /// `set_dnssec` writes: same schema, same content type.
+    #[test]
+    fn dnssec_policy_fragment_admits_the_evidence_object() {
+        let key = SigningKey::generate();
+        let wire = set_dnssec(&key, "example.org", b"{}");
+        let msg = &crate::wire::parse_batch(&wire).unwrap()[0];
+        let (_, restriction) = dnssec_self_auth_policy_entries();
+        assert_eq!(restriction["require"]["schema"].as_str(), msg.content_schema.as_deref());
+        assert_eq!(restriction["require"]["content_type"].as_str(), msg.content_type.as_deref());
+    }
+}

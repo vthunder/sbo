@@ -239,7 +239,7 @@ pub trait RepoApi: Send + Sync + 'static {
 
     /// Raw confirmed payload bytes for an object, or `None` if it does not exist.
     /// Unlike [`ObjectView::payload_text`] (lossy UTF-8), this preserves binary
-    /// content — required for the DNSSEC proof (`application/octet-stream`).
+    /// content exactly — a `dnssec.v2` payload is hashed and re-verified as bytes.
     fn get_object_raw(
         &self,
         repo: Option<&str>,
