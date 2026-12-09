@@ -20,6 +20,9 @@ name: release-candidate
 on:
   push:
     branches: [main]
+    # A push that only touches the issue tracker's files changes nothing
+    # that is built or tested.
+    paths-ignore: ['.beans/**']
   pull_request:
     branches: [main]
   workflow_dispatch: {}
