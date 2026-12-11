@@ -265,6 +265,19 @@ All of the following windows MUST contain `T`:
 
 Using inclusion time (rather than wall-clock "now") is what makes a write **durably** verifiable: a from-scratch replayer re-checks the same windows against the same `T` and reaches the same result, forever. This inclusion-time clock is the canonical time source for SBO and is reused by other time-bounded rules (e.g. future recovery timelocks).
 
+### Reading the clock
+
+An application built on a repository needs the same clock for its own deadlines. A node therefore gives its readers two times:
+
+- with every confirmed object, that object's **inclusion time**;
+- the inclusion time of the last block it has processed: the repository's **current time**.
+
+A deadline is a time. A write met it when its inclusion time is at or before the deadline. A deadline has passed, for every reader, once the repository's current time is past it: no write still to come can be given an earlier time. Neither test uses a time the writer put in a payload, nor the reader's own clock.
+
+Nothing here depends on block numbers. A repository needs only an order, a time for each write that the writer did not choose, and a current time; a data-availability chain supplies all three, and so can any other ledger that readers accept.
+
+The reference daemon returns the first as `time` on `GET /v1/object` and `GET /v1/list`, and the second from `GET /v1/head`. An object's inclusion time is not part of the state root, so a node that loaded its state from a snapshot holds times it has not itself derived.
+
 ### The authoring instant (assertion only)
 
 The **assertion** is the one object whose window is judged at the write's **authoring instant** `A`, not at `T`. An assertion lives minutes; a write can wait longer than that between signing and inclusion (batching, DA latency), so judging it at `T` would make honest writes fail by timing. `A` is derived deterministically from the message: the `HLC` header's physical component, which the [Content Specification](./SBO%20Content%20Specification.md#author-clock-hlc) bounds to `T_b − W ≤ A ≤ T_b + ε` with `W` capped by the protocol maximum (reference 24 h). A message with no `HLC` has `A = T`. Because `W` is bounded, an attacker cannot back-date `A` far enough to resurrect an expired assertion, and because `A` is in the signed message, every replayer computes the same `A`. Nothing else uses `A`: certs, warrants, DNSSEC windows and the root KSK are judged at `T`, so a long-lived credential cannot be made to look valid by authoring a write inside its window and including it after revocation-by-expiry.

@@ -583,12 +583,16 @@ impl SyncEngine {
         // Track transaction count and collect raw data for prover
         let mut tx_count = 0;
         let mut raw_block_data: Vec<u8> = Vec::new();
+        // The block's inclusion time, kept as the record's "now" once the
+        // block is processed. The same for every app in the block.
+        let mut head_time: Option<i64> = None;
 
         // 4. Process each transaction
         for data in rpc_block_data {
             tx_count += data.transactions.len();
             // The block's DA inclusion time, used by the L2 attribution layer.
             let block_timestamp = data.timestamp;
+            head_time = head_time.or(block_timestamp);
             for tx in data.transactions {
                 // Collect raw transaction data for prover
                 raw_block_data.extend_from_slice(&tx.data);
@@ -950,7 +954,7 @@ impl SyncEngine {
             .collect();
 
         for path in paths_to_update {
-            repos.update_head(&path, block_number)?;
+            repos.update_head(&path, block_number, head_time)?;
         }
 
         // 6. Compute and record trie state root for each repo

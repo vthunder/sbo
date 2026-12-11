@@ -102,6 +102,11 @@ pub struct ObjectView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_schema: Option<String>,
     pub block: u64,
+    /// The time the record gave this entry when it included it (UNIX seconds).
+    /// Absent for an unconfirmed entry, which has not been included, and for
+    /// one stored before the daemon kept this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hlc: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,6 +140,17 @@ pub enum ListSelector {
 pub struct StateRootView {
     pub block: u64,
     pub state_root: String,
+}
+
+/// Where the record is: the last block this node processed and that block's
+/// inclusion time. `time` is the record's "now": an entry not yet seen can
+/// only be given a later time, so a deadline at or before `time` has passed
+/// for every reader, whatever their own clocks say.
+#[derive(Debug, Serialize, serde::Deserialize)]
+pub struct HeadView {
+    pub block: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<i64>,
 }
 
 /// Sync-point manifest — what a client needs to pick a fast bootstrap path
@@ -244,6 +260,11 @@ pub trait RepoApi: Send + Sync + 'static {
     ) -> Result<Vec<ObjectView>, ApiError>;
 
     fn state_root(&self, repo: Option<&str>) -> Result<StateRootView, ApiError>;
+
+    /// The last block processed and its inclusion time.
+    fn head(&self, _repo: Option<&str>) -> Result<HeadView, ApiError> {
+        Err(ApiError::internal("head not available"))
+    }
 
     /// Fast-sync manifest (§Sync-Point Discovery). Default: unsupported.
     fn sync_points(&self, _repo: Option<&str>) -> Result<SyncPointsView, ApiError> {
@@ -446,6 +467,7 @@ pub fn create_router_with<S: RepoApi>(state: HttpState<S>, options: HttpOptions)
         .route("/v1/list", get(list_objects_v1::<S>))
         .route("/v1/submit", post(submit_v1::<S>))
         .route("/v1/state-root", get(state_root_v1::<S>))
+        .route("/v1/head", get(head_v1::<S>))
         .route("/v1/sync-points", get(sync_points_v1::<S>))
         .route("/v1/snapshot", get(snapshot_v1::<S>))
         .with_state(state);
@@ -601,6 +623,16 @@ async fn state_root_v1<S: RepoApi>(
     Ok(Json(view))
 }
 
+/// `GET /v1/head?repo=` — the last block processed and its inclusion time.
+async fn head_v1<S: RepoApi>(
+    State(state): State<HttpState<S>>,
+    Query(q): Query<StateRootParams>,
+) -> Result<Json<HeadView>, ApiError> {
+    let state = state.read().await;
+    check_read_gate(&*state)?;
+    Ok(Json(state.head(q.repo.as_deref())?))
+}
+
 /// `GET /v1/sync-points?repo=` — the fast-sync manifest (§Sync-Point Discovery).
 /// Gated like every other state read (W5-6): an unverified anchor must not be
 /// advertised as a sync point.
@@ -715,6 +747,7 @@ mod tests {
             content_type: "application/json".to_string(),
             content_schema: Some("community.v1".to_string()),
             block: 7,
+            time: None,
             hlc: None,
             prev: None,
             related: None,
@@ -768,6 +801,9 @@ mod tests {
         }
         fn state_root(&self, _repo: Option<&str>) -> Result<StateRootView, ApiError> {
             Ok(StateRootView { block: 7, state_root: "ab".repeat(32) })
+        }
+        fn head(&self, _repo: Option<&str>) -> Result<HeadView, ApiError> {
+            Ok(HeadView { block: 9, time: Some(1_700_000_180) })
         }
         async fn submit(&self, _repo: Option<&str>, _data: Vec<u8>) -> Result<SubmitResultView, ApiError> {
             Ok(SubmitResultView {
@@ -921,5 +957,27 @@ mod tests {
         let json = body_json(resp).await;
         assert_eq!(json["block"], 7);
         assert_eq!(json["state_root"].as_str().unwrap().len(), 64);
+    }
+
+    /// The record's "now" is the last block processed, not the last block
+    /// that changed state (which is all `/v1/state-root` reports).
+    #[tokio::test]
+    async fn head_returns_the_last_block_and_its_time() {
+        let resp = router()
+            .oneshot(Request::builder().uri("/v1/head").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let json = body_json(resp).await;
+        assert_eq!(json["block"], 9);
+        assert_eq!(json["time"], 1_700_000_180);
+    }
+
+    #[test]
+    fn an_entry_without_a_time_serializes_without_the_field() {
+        let mut v = sample_view();
+        assert!(serde_json::to_value(&v).unwrap().get("time").is_none());
+        v.time = Some(1_700_000_000);
+        assert_eq!(serde_json::to_value(&v).unwrap()["time"], 1_700_000_000);
     }
 }

@@ -21,6 +21,11 @@ pub struct Repo {
     pub path: PathBuf,
     /// Last synced block number
     pub head: u64,
+    /// The inclusion time of that block (UNIX seconds): the record's "now".
+    /// `None` until a block has been processed since this field existed, or
+    /// after a snapshot load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_time: Option<i64>,
     /// Creation timestamp
     pub created_at: u64,
     /// Last DNS check timestamp (None if never checked, or sbo+raw://)
@@ -34,6 +39,15 @@ pub struct Repo {
 }
 
 impl Repo {
+    /// Move the head to `head`. Times only move forward, so when the block's
+    /// time is not known the last known one stays: still a true lower bound.
+    pub fn advance(&mut self, head: u64, head_time: Option<i64>) {
+        self.head = head;
+        if head_time.is_some() {
+            self.head_time = head_time;
+        }
+    }
+
     /// Create a new repo with optional starting block
     pub fn new(display_uri: String, uri: SboRawUri, path: PathBuf, from_block: Option<u64>) -> Self {
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -61,6 +75,7 @@ impl Repo {
             display_uri,
             path,
             head,
+            head_time: None,
             created_at: now,
             dns_checked_at,
             expected_genesis: None,
@@ -271,8 +286,8 @@ impl RepoManager {
             .collect()
     }
 
-    /// Update repo head and save
-    pub fn update_head(&mut self, path: &Path, head: u64) -> crate::Result<()> {
+    /// Update repo head (and the record's current time, when known) and save
+    pub fn update_head(&mut self, path: &Path, head: u64, head_time: Option<i64>) -> crate::Result<()> {
         // Find the repo and get its ID and URI first
         let repo_info = self
             .repos
@@ -283,7 +298,7 @@ impl RepoManager {
         if let Some((id, uri)) = repo_info {
             // Now we can mutate
             if let Some(repo) = self.repos.get_mut(&id) {
-                repo.head = head;
+                repo.advance(head, head_time);
             }
 
             // Update metadata file using URI-based path
@@ -349,6 +364,17 @@ mod tests {
         let mut r = Repo::new("sbo+raw://avail:turing:506@1/".into(), uri, PathBuf::from("/tmp/x"), Some(1));
         r.expected_genesis = expected;
         r
+    }
+
+    /// The record's time only moves forward: a block whose time is not known
+    /// advances the head and leaves the last known time in place.
+    #[test]
+    fn head_time_follows_the_head_and_survives_an_unknown_time() {
+        let mut r = repo_with_expected(None);
+        r.advance(5, Some(1_700_000_100));
+        assert_eq!((r.head, r.head_time), (5, Some(1_700_000_100)));
+        r.advance(6, None);
+        assert_eq!((r.head, r.head_time), (6, Some(1_700_000_100)));
     }
 
     #[test]

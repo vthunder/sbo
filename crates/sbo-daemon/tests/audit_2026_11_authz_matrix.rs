@@ -52,6 +52,7 @@ fn sample_view() -> ObjectView {
         content_type: "application/json".to_string(),
         content_schema: None,
         block: 1,
+        time: None,
         hlc: None,
         prev: None,
         related: None,

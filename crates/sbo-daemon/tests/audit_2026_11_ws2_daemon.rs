@@ -57,6 +57,7 @@ fn stored(path: &str, id: &str, owner_key: &str, hlc: Option<&str>, object_hash:
         content_schema: schema.map(|s| s.to_string()),
         owner_ref: None,
         block_number: 1,
+        inclusion_time: None,
         object_hash,
         hlc: hlc.map(|s| s.to_string()),
         prev: None,

@@ -224,6 +224,7 @@ mod tests {
                 content_schema: Some("x.v1".into()),
                 owner_ref: None,
                 block_number: 10,
+                inclusion_time: None,
                 object_hash: hash,
                 hlc: None,
                 prev: None,

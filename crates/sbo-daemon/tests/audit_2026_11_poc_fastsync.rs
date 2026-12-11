@@ -30,6 +30,7 @@ fn obj(path: &str, id: &str, hash: u8, schema: Option<&str>, payload: &[u8]) -> 
         content_schema: schema.map(|s| s.to_string()),
         owner_ref: None,
         block_number: 100,
+        inclusion_time: None,
         object_hash: [hash; 32],
         hlc: None,
         prev: None,

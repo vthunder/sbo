@@ -284,6 +284,8 @@ fn build_object_view(obj: &StoredObject, sboq: Option<String>, confirmed: bool) 
         content_type: obj.content_type.clone(),
         content_schema: obj.content_schema.clone(),
         block: obj.block_number,
+        // An unconfirmed entry has not been included, so it has no time yet.
+        time: if confirmed { obj.inclusion_time } else { None },
         hlc: obj.hlc.clone(),
         prev: obj.prev.clone(),
         related: obj.related.clone(),
@@ -521,6 +523,11 @@ impl RepoApi for DaemonState {
             block,
             state_root: hex::encode(root),
         })
+    }
+
+    fn head(&self, repo: Option<&str>) -> Result<sbo_daemon::http::HeadView, ApiError> {
+        let repo = resolve_repo(&self.repos, repo, self.config.daemon.default_repo.as_deref())?;
+        Ok(sbo_daemon::http::HeadView { block: repo.head, time: repo.head_time })
     }
 
     fn sync_points(&self, repo: Option<&str>) -> Result<sbo_daemon::http::SyncPointsView, ApiError> {
@@ -1396,7 +1403,7 @@ async fn main() -> anyhow::Result<()> {
                 Some(mut m) => {
                     let first = m.list().next().cloned();
                     if let Some(r) = first {
-                        m.update_head(&r.path, result.block)?;
+                        m.update_head(&r.path, result.block, None)?;
                         println!(
                             "✓ set repo head to {}; run `start` to tail from block {}",
                             result.block,

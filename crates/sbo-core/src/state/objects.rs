@@ -33,6 +33,14 @@ pub struct StoredObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub related: Option<Vec<crate::message::Related>>,
     pub block_number: u64,
+    /// The time the record gave this write when it included it (UNIX seconds):
+    /// on Avail, the block's `timestamp.set` inherent. It is the time
+    /// attribution judged the write's certificates at, and the only time on an
+    /// entry that its writer did not choose. `None` for an entry stored before
+    /// this field existed, until the record is replayed. Not part of the state
+    /// root (the trie leaf is `object_hash`), like `block_number`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inclusion_time: Option<i64>,
     /// SHA-256 hash of the complete raw SBO object bytes (headers + payload)
     /// Used for merkle tree leaf computation in the proof system
     #[serde(default, skip_serializing_if = "is_zero_hash")]

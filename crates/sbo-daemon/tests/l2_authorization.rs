@@ -69,6 +69,7 @@ fn put_key_rooted_name(db: &StateDb, name: &str, key: &SigningKey) {
         content_schema: Some("identity.v1".to_string()),
         owner_ref: None,
         block_number: 1,
+        inclusion_time: None,
         object_hash: [0u8; 32],
         hlc: None,
         prev: None,
@@ -98,6 +99,7 @@ fn put_open_root(db: &StateDb) {
         content_schema: Some("policy.v2".to_string()),
         owner_ref: Some("sys".to_string()),
         block_number: 1,
+        inclusion_time: None,
         object_hash: [0u8; 32],
         hlc: None,
         prev: None,
@@ -229,6 +231,7 @@ fn evidence_ref_resolves_to_inline_payload() {
         content_schema: Some("dnssec.v2".to_string()),
         owner_ref: None,
         block_number: 1,
+        inclusion_time: None,
         object_hash: [0u8; 32],
         hlc: None,
         prev: None,
@@ -373,6 +376,7 @@ fn attestation_defined_role_gates_policy() {
         content_schema: Some("policy.v2".to_string()),
         owner_ref: None,
         block_number: 1,
+        inclusion_time: None,
         object_hash: [0u8; 32],
         hlc: None,
         prev: None,
@@ -398,6 +402,7 @@ fn attestation_defined_role_gates_policy() {
         content_schema: Some("attestation.v1".to_string()),
         owner_ref: Some(issuer_ref.to_string()),
         block_number: 1,
+        inclusion_time: None,
         object_hash: [0u8; 32],
         hlc: None,
         prev: None,
@@ -452,6 +457,7 @@ fn put_email_rooted_name(db: &StateDb, name: &str, email: &str) {
         content_schema: Some("identity.email.v1".to_string()),
         owner_ref: Some(email.to_string()),
         block_number: 1,
+        inclusion_time: None,
         object_hash: [0u8; 32],
         hlc: None,
         prev: None,
@@ -549,6 +555,7 @@ fn trust_brokers_object_loads_into_anchors() {
         content_schema: Some("trust.brokers.v1".to_string()),
         owner_ref: None,
         block_number: 1,
+        inclusion_time: None,
         object_hash: [0u8; 32],
         hlc: None,
         prev: None,
@@ -598,6 +605,10 @@ fn message_to_stored_object_persists_owner_ref_and_schema() {
 
     assert_eq!(stored.content_schema.as_deref(), Some("identity.email.v1"));
     assert_eq!(stored.owner_ref.as_deref(), Some("alice@example.com"));
+    // The entry keeps the time the record included it at: the block's, never
+    // one from the write itself.
+    assert_eq!(stored.inclusion_time, Some(1_700_000_000));
+    assert_eq!(stored.block_number, 7);
 }
 
 // End-to-end through the *real* production path: a key-rooted name registered
@@ -734,6 +745,7 @@ fn lww_admits_only_higher_hlc() {
         content_schema: Some("post.v1".to_string()),
         owner_ref: Some("alice".to_string()),
         block_number: 1,
+        inclusion_time: None,
         object_hash,
         hlc: Some(hlc.to_string()),
         prev: None,
@@ -802,6 +814,7 @@ fn collection_descriptor_widens_authoring_lag() {
         content_schema: Some("collection.v1".to_string()),
         owner_ref: None,
         block_number: 1,
+        inclusion_time: None,
         object_hash: [0u8; 32],
         hlc: None,
         prev: None,
@@ -875,6 +888,7 @@ fn put_attestation(db: &StateDb, issuer: &str, subject: &str, type_: &str) {
         content_schema: Some("attestation.v1".to_string()),
         owner_ref: Some(issuer.to_string()),
         block_number: 1,
+        inclusion_time: None,
         object_hash: [0u8; 32],
         hlc: None,
         prev: None,
@@ -951,6 +965,7 @@ fn open_community_membership_post_and_ban_end_to_end() {
         content_schema: Some("policy.v2".to_string()),
         owner_ref: None,
         block_number: 1,
+        inclusion_time: None,
         object_hash: [0u8; 32],
         hlc: None,
         prev: None,
@@ -1020,6 +1035,7 @@ fn community_scoped_membership_does_not_cross_communities() {
         content_schema: Some("policy.v2".to_string()),
         owner_ref: None,
         block_number: 1,
+        inclusion_time: None,
         object_hash: [0u8; 32],
         hlc: None,
         prev: None,
