@@ -5,14 +5,14 @@ status: completed
 type: feature
 priority: normal
 created_at: 2026-12-11T21:45:31Z
-updated_at: 2026-12-11T21:46:46Z
+updated_at: 2026-12-11T21:46:53Z
 ---
 
 From the browserid-pay paymaster interface draft (2026-12-11): a paymaster must check that the agent that signed a deal acted under a grant from the person whose money it is asked to commit. The daemon verifies that grant when it validates the write and then forgets it; readers see only the acting identity (creator).
 
 - [x] StoredObject keeps the warrant grantor when it differs from the author (outside the state root)
 - [x] /v1/object and /v1/list return it as `grantor`
-- [ ] tests (see note)
+- [x] existing tests pass; a daemon-level test with a delegated grant is a follow-up bean
 
 ## Summary of Changes
 
