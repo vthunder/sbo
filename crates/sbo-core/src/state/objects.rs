@@ -41,6 +41,13 @@ pub struct StoredObject {
     /// root (the trie leaf is `object_hash`), like `block_number`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inclusion_time: Option<i64>,
+    /// Whose grant the write was made under, when that is not the author: the
+    /// warrant grantor behind an agent's write, as attribution verified it at
+    /// inclusion. `None` for a write its author made in its own name. It
+    /// describes the latest write to the slot. Recorded for readers; nothing
+    /// authorizes on it, and it is not part of the state root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grantor: Option<String>,
     /// SHA-256 hash of the complete raw SBO object bytes (headers + payload)
     /// Used for merkle tree leaf computation in the proof system
     #[serde(default, skip_serializing_if = "is_zero_hash")]

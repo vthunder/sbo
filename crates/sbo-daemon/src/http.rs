@@ -107,6 +107,10 @@ pub struct ObjectView {
     /// one stored before the daemon kept this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<i64>,
+    /// Whose grant the write was made under, when that is not `creator`: the
+    /// person an agent acted for, as the node verified it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grantor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hlc: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -748,6 +752,7 @@ mod tests {
             content_schema: Some("community.v1".to_string()),
             block: 7,
             time: None,
+            grantor: None,
             hlc: None,
             prev: None,
             related: None,

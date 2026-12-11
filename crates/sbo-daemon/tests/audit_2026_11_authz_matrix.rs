@@ -53,6 +53,7 @@ fn sample_view() -> ObjectView {
         content_schema: None,
         block: 1,
         time: None,
+        grantor: None,
         hlc: None,
         prev: None,
         related: None,

@@ -286,6 +286,22 @@ pub fn primary_domain(state: &dyn StateView) -> Option<String> {
 /// attestation subject (`attributed_email`), so they never disagree on who the
 /// write acts as.
 fn device_effective_email(msg: &Message, state: &dyn StateView, l2: &L2Context) -> Option<String> {
+    device_authorized_write(msg, state, l2).map(|(email, _)| email)
+}
+
+/// The warrant grantor behind a write, when the write is made by someone other
+/// than the grantor: the person an agent acted under. `None` for a write with
+/// no verified presentation, for a self-grant, and for an on-behalf (`as:`)
+/// write, whose author already is the grantor. Recorded for readers; nothing
+/// authorizes on it.
+pub fn attributed_grantor(msg: &Message, state: &dyn StateView, l2: &L2Context) -> Option<String> {
+    let (email, grantor) = device_authorized_write(msg, state, l2)?;
+    (grantor != email).then_some(grantor)
+}
+
+/// The verified presentation's (effective author, grantor) for this write, or
+/// `None` when it carries no presentation that authorizes it.
+fn device_authorized_write(msg: &Message, state: &dyn StateView, l2: &L2Context) -> Option<(String, String)> {
     let presentation = msg.auth_cert.as_deref()?;
     let db = l2.db.as_ref()?;
     // The presentation's warrant audience must identify THIS database; the exact
@@ -320,13 +336,14 @@ fn device_effective_email(msg: &Message, state: &dyn StateView, l2: &L2Context) 
         authored_at,
         &l2.anchors,
     )?;
-    authorized_write_email(
+    let email = authorized_write_email(
         &attr,
         msg.action.name(),
         &msg.path.to_string(),
         msg.content_schema.as_deref(),
     )
-    .ok()
+    .ok()?;
+    Some((email, attr.grantor.clone()))
 }
 
 fn l2_authorize(msg: &Message, state: &dyn StateView, l2: &L2Context, owner_ref: &str) -> Result<(), String> {
@@ -1498,6 +1515,7 @@ mod dnssec_repro_tests {
             owner_ref: Some("sys".to_string()),
             block_number: 1,
             inclusion_time: None,
+            grantor: None,
             object_hash: [9u8; 32],
             hlc: Some("1.0".to_string()),
             prev: None,
@@ -1578,6 +1596,7 @@ mod dnssec_repro_tests {
             owner_ref: Some("sys".to_string()),
             block_number: 1,
             inclusion_time: None,
+            grantor: None,
             object_hash: [9u8; 32],
             hlc: Some("1.0".to_string()),
             prev: None,
@@ -1624,6 +1643,7 @@ mod dnssec_repro_tests {
             owner_ref: Some("sys".to_string()),
             block_number: 1,
             inclusion_time: None,
+            grantor: None,
             object_hash: [9u8; 32],
             hlc: Some("1.0".to_string()),
             prev: None,
@@ -1644,6 +1664,7 @@ mod dnssec_repro_tests {
             owner_ref: Some(owner_ref.clone()),
             block_number: 2,
             inclusion_time: None,
+            grantor: None,
             object_hash: [7u8; 32],
             hlc: Some("2.0".to_string()),
             prev: None,
@@ -1709,6 +1730,7 @@ mod dnssec_repro_tests {
             owner_ref: Some(sys_pubkey.to_string()),
             block_number: 1,
             inclusion_time: None,
+            grantor: None,
             object_hash: [9u8; 32],
             hlc: Some("1.0".to_string()),
             prev: None,
@@ -1738,6 +1760,7 @@ mod dnssec_repro_tests {
             owner_ref: Some(name.to_string()),
             block_number: 1,
             inclusion_time: None,
+            grantor: None,
             object_hash: [9u8; 32],
             hlc: None,
             prev: None,
@@ -1893,6 +1916,7 @@ mod dnssec_repro_tests {
             owner_ref: Some(issuer.clone()),
             block_number: 2,
             inclusion_time: None,
+            grantor: None,
             object_hash: [4u8; 32],
             hlc: Some("2.0".to_string()),
             prev: None,
@@ -1956,6 +1980,7 @@ mod dnssec_repro_tests {
             owner_ref: Some(creator.to_string()),
             block_number: block,
             inclusion_time: None,
+            grantor: None,
             object_hash: [block as u8; 32],
             hlc: Some(format!("{block}.0")),
             prev: None,
@@ -2737,6 +2762,7 @@ pub fn message_to_stored_object(
         owner_ref: Some(owner_ref),
         block_number,
         inclusion_time: l2.inclusion_time,
+        grantor: state.and_then(|s| attributed_grantor(msg, s, l2)),
         object_hash,
         hlc: msg.hlc.clone(),
         prev: msg.prev.clone(),

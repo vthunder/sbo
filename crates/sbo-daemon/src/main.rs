@@ -286,6 +286,7 @@ fn build_object_view(obj: &StoredObject, sboq: Option<String>, confirmed: bool) 
         block: obj.block_number,
         // An unconfirmed entry has not been included, so it has no time yet.
         time: if confirmed { obj.inclusion_time } else { None },
+        grantor: obj.grantor.clone(),
         hlc: obj.hlc.clone(),
         prev: obj.prev.clone(),
         related: obj.related.clone(),

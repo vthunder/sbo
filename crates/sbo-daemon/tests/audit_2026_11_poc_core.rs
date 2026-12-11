@@ -83,6 +83,7 @@ fn q6_register(db: &StateDb, key: &SigningKey) {
         owner_ref: Some(name.clone()),
         block_number: 1,
         inclusion_time: None,
+        grantor: None,
         object_hash: [6u8; 32],
         hlc: None,
         prev: None,
