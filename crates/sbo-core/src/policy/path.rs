@@ -125,6 +125,19 @@ mod tests {
         assert!(pattern.matches(&Path::parse("/users/alice/nfts/").unwrap(), &PolicyVars::default()));
     }
 
+    /// One place per writer inside a shared collection: `*` for the collection
+    /// entry and `$user` for the writer, in one pattern (browserid-pay-ntd0).
+    #[test]
+    fn a_wildcard_and_a_variable_work_in_one_pattern() {
+        let vars = PolicyVars { user: Some("alice@x.test"), ..Default::default() };
+        let p = PathPattern::new("/agreements/*/$user/**");
+        assert!(p.matches(&Path::parse("/agreements/agr_1/alice@x.test/").unwrap(), &vars));
+        assert!(p.matches(&Path::parse("/agreements/agr_1/alice@x.test/evidence/").unwrap(), &vars));
+        assert!(!p.matches(&Path::parse("/agreements/agr_1/bob@y.test/").unwrap(), &vars));
+        assert!(!p.matches(&Path::parse("/agreements/agr_1/").unwrap(), &vars));
+        assert!(!p.matches(&Path::parse("/agreements/agr_1/alice@x.test/").unwrap(), &PolicyVars::default()));
+    }
+
     #[test]
     fn id_pattern_literal_and_wildcard() {
         let vars = PolicyVars::default();
