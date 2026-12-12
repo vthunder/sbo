@@ -293,39 +293,7 @@ impl StatusChecker {
         authority: &str,
         keys: &HashMap<String, AuthorityKey>,
     ) -> Result<StatusListToken, String> {
-        if !uri.starts_with("https://") {
-            return Err(format!("status uri '{uri}' is not https"));
-        }
-        let (key, inception, expiration, serving_host) = keys
-            .get(authority)
-            .ok_or_else(|| format!("no on-chain DNSSEC evidence for status authority '{authority}'"))?;
-        // The DNSSEC proof must be live NOW — this is a wall-clock gate, not
-        // replay validation. Stale evidence is refreshed by clients posting a
-        // fresh /sys/dnssec/<authority> proof (mingo does before each write).
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        if now < *inception || now > *expiration {
-            return Err(format!("DNSSEC evidence for '{authority}' is outside its validity window"));
-        }
-        // W5-4 / D52: the status URI is attacker-authored (it rides in the
-        // presentation). Before any connection, for the IdP-issued certs the
-        // host must be one the authority's proven record answers for: the
-        // domain itself, or the `host=` that record names (a hosted domain's
-        // list lives at its provider). This is the reference verifier's rule
-        // (browserid-verifier `uri_matches_issuer`); the list is still
-        // verified under the domain's proven keys below. (A warrant's list
-        // host is signer-chosen and already IS the authority by construction,
-        // see `presentation_status_refs`.) The host must also resolve only to
-        // globally routable addresses — never loopback, private, link-local
-        // or metadata ranges (browserid-ng H1 class).
-        let host = uri_host(uri).ok_or_else(|| format!("status uri '{uri}' has no host"))?;
-        if label != "warrant" && !host_answers_for(host, authority, serving_host.as_deref()) {
-            return Err(format!(
-                "{label} status uri host '{host}' is not the credential's authority '{authority}' or the host its record names"
-            ));
-        }
+        let key = admit_ref(label, uri, authority, keys)?;
         validate_status_host(uri).await?;
         let resp = self
             .client
@@ -337,29 +305,105 @@ impl StatusChecker {
         let body = read_capped(resp, MAX_LIST_BYTES)
             .await
             .map_err(|e| format!("read {uri}: {e}"))?;
-        let body = String::from_utf8_lossy(&body);
-        let token =
-            StatusListToken::parse(body.trim()).map_err(|e| format!("parse list at {uri}: {e}"))?;
-        // The list's declared issuer must BE the chain object's own authority
-        // (an access cert's list is signed by its issuing IdP) — then the
-        // signature under the DNSSEC-proven key + `sub == uri` bind the list
-        // to the URI the credential named.
-        if token.claims().iss != authority {
-            return Err(format!(
-                "list at {uri} is signed by '{}', not the credential's authority '{authority}'",
-                token.claims().iss
-            ));
-        }
-        token
-            .verify_issuer(key, uri)
-            .map_err(|e| format!("verify list at {uri}: {e}"))?;
-        // Freshness, with a consumer-imposed ttl ceiling (audit M3): a served
-        // token older than its advertised (capped) lifetime fails closed.
-        if !token.is_fresh_capped(60, 600) {
-            return Err(format!("list at {uri} is stale"));
-        }
-        Ok(token)
+        verify_list(uri, authority, key, &String::from_utf8_lossy(&body))
     }
+}
+
+/// What must hold before a list is fetched for a ref, and the keys the list
+/// must verify under. No network.
+fn admit_ref<'k>(
+    label: &str,
+    uri: &str,
+    authority: &str,
+    keys: &'k HashMap<String, AuthorityKey>,
+) -> Result<&'k IssuerKeys, String> {
+    if !uri.starts_with("https://") {
+        return Err(format!("status uri '{uri}' is not https"));
+    }
+    let (key, inception, expiration, serving_host) = keys
+        .get(authority)
+        .ok_or_else(|| format!("no on-chain DNSSEC evidence for status authority '{authority}'"))?;
+    // The DNSSEC proof must be live NOW — this is a wall-clock gate, not
+    // replay validation. Stale evidence is refreshed by clients posting a
+    // fresh /sys/dnssec/<authority> proof (mingo does before each write).
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if now < *inception || now > *expiration {
+        return Err(format!("DNSSEC evidence for '{authority}' is outside its validity window"));
+    }
+    // W5-4 / D52: the status URI is attacker-authored (it rides in the
+    // presentation). Before any connection, for the IdP-issued certs the
+    // host must be one the authority's proven record answers for: the
+    // domain itself, or the `host=` that record names (a hosted domain's
+    // list lives at its provider). This is the reference verifier's rule
+    // (browserid-verifier `uri_matches_issuer`); the list is still
+    // verified under the domain's proven keys below. (A warrant's list
+    // host is signer-chosen and already IS the authority by construction,
+    // see `presentation_status_refs`; so is a registration's, whose bit
+    // is on the warrant's list.) The host must also resolve only to
+    // globally routable addresses — never loopback, private, link-local
+    // or metadata ranges (browserid-ng H1 class).
+    let host = uri_host(uri).ok_or_else(|| format!("status uri '{uri}' has no host"))?;
+    if !sbo_core::device_attribution::status_ref_is_registry(label)
+        && !host_answers_for(host, authority, serving_host.as_deref())
+    {
+        return Err(format!(
+            "{label} status uri host '{host}' is not the credential's authority '{authority}' or the host its record names"
+        ));
+    }
+    Ok(key)
+}
+
+/// A served list body, verified as the list at `uri` under its authority's
+/// proven keys, and fresh. No network.
+fn verify_list(uri: &str, authority: &str, key: &IssuerKeys, body: &str) -> Result<StatusListToken, String> {
+    let token =
+        StatusListToken::parse(body.trim()).map_err(|e| format!("parse list at {uri}: {e}"))?;
+    // The list's declared issuer must BE the chain object's own authority
+    // (an access cert's list is signed by its issuing IdP) — then the
+    // signature under the DNSSEC-proven key + `sub == uri` bind the list
+    // to the URI the credential named.
+    if token.claims().iss != authority {
+        return Err(format!(
+            "list at {uri} is signed by '{}', not the credential's authority '{authority}'",
+            token.claims().iss
+        ));
+    }
+    token
+        .verify_issuer(key, uri)
+        .map_err(|e| format!("verify list at {uri}: {e}"))?;
+    // Freshness, with a consumer-imposed ttl ceiling (audit M3): a served
+    // token older than its advertised (capped) lifetime fails closed.
+    if !token.is_fresh_capped(60, 600) {
+        return Err(format!("list at {uri} is stale"));
+    }
+    Ok(token)
+}
+
+/// [`StatusChecker::check_all`]'s decision over list bodies already in hand
+/// (`lists`: uri → the served JWS), with no network and no cache: the same
+/// admission of each ref, the same verification of each list, the same
+/// fail-closed reading of a list that is not there. For callers that hold a
+/// snapshot, and for tests of the gate.
+pub fn check_all_against(
+    refs: &[(&'static str, StatusRef, String)],
+    keys: &HashMap<String, AuthorityKey>,
+    lists: &HashMap<String, String>,
+) -> Result<(), String> {
+    for (label, r, authority) in refs {
+        let token = admit_ref(label, &r.uri, authority, keys)
+            .and_then(|key| {
+                let body = lists.get(&r.uri).ok_or_else(|| format!("no list for {}", r.uri))?;
+                verify_list(&r.uri, authority, key, body)
+            })
+            .map_err(|e| format!("{label} status unavailable (fail-closed): {e}"))?;
+        if token.is_revoked(r.idx) {
+            return Err(format!("{label} revoked"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

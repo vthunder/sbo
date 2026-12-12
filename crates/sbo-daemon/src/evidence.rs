@@ -16,6 +16,7 @@
 //! identity and requires the payload to be valid evidence, so the node needs
 //! a name and nothing more.
 
+use sbo_core::browserid_core::chain::ChainPresentation;
 use sbo_core::crypto::SigningKey;
 use sbo_core::message::Message;
 use sbo_core::presets::signed_object;
@@ -33,6 +34,10 @@ pub const DEFAULT_MARGIN_SECS: i64 = 3600;
 /// - device model: the 4-object presentation in `Auth-Cert` — the access
 ///   cert's issuer (grantee) AND the config cert's issuer (grantor; different
 ///   on a cross-issuer grant);
+/// - a managed agent's 7 objects: the agent's issuer, the manager's issuer,
+///   the owner's issuer, and the registry that signed the registration (the
+///   host of its `status.uri`), whose proof is what lets replay verify the
+///   registration's signature without the network;
 /// - legacy: a single identity JWT in `Auth-Cert` — its `iss`
 ///   (`domain:<d>`; `self` needs nothing).
 pub fn required_issuers(msg: &Message) -> Vec<String> {
@@ -44,9 +49,10 @@ pub fn required_issuers(msg: &Message) -> Vec<String> {
     };
     if let Some(cert) = msg.auth_cert.as_deref() {
         if cert.contains('~') {
-            if let Ok(pres) = sbo_core::browserid_core::device::AccessPresentation::parse(cert) {
-                push(pres.access_cert.claims().iss.clone());
-                push(pres.config_cert.claims().iss.clone());
+            if let Ok(pres) = ChainPresentation::parse(cert) {
+                for d in sbo_core::device_attribution::presentation_issuers(&pres) {
+                    push(d);
+                }
             }
         } else if let Ok(claims) = sbo_core::jwt::decode_identity_claims(cert) {
             if let Some(d) = claims.iss.strip_prefix("domain:") {
@@ -58,9 +64,10 @@ pub fn required_issuers(msg: &Message) -> Vec<String> {
 }
 
 /// Hard cap on distinct issuers one submit may make this node capture
-/// evidence for (W5-9): one presentation names at most two (access and
-/// config issuer), and a batch is one writer's work.
-pub const MAX_ISSUERS_PER_SUBMIT: usize = 2;
+/// evidence for (W5-9): one presentation names at most four (a managed
+/// agent's: its own issuer, the manager's, the owner's, and the registry;
+/// four objects name two), and a batch is one writer's work.
+pub const MAX_ISSUERS_PER_SUBMIT: usize = 4;
 
 /// The issuers this write may make the node capture evidence for — only
 /// after the presentation is shown to be **internally consistent** (W5-9):
@@ -70,11 +77,15 @@ pub const MAX_ISSUERS_PER_SUBMIT: usize = 2;
 /// - the warrant is signed by the config cert's key and its grantee is the
 ///   access cert's identity.
 ///
-/// Issuer signatures on the two certs still need the DNSSEC-proven keys the
-/// capture fetches, so they are checked afterwards by attribution; but a
-/// bundle that fails these offline joins is garbage and must not drive a
-/// live DNS walk per invented issuer (I2 class: network before signatures).
-/// `Err` is the reason; the caller refuses the submit with it.
+/// For a managed agent's seven objects the same idea, one link longer
+/// ([`chain_is_consistent`]).
+///
+/// Issuer signatures on the certs (and the registry's on a registration)
+/// still need the DNSSEC-proven keys the capture fetches, so they are checked
+/// afterwards by attribution; but a bundle that fails these offline joins is
+/// garbage and must not drive a live DNS walk per invented issuer (I2 class:
+/// network before signatures). `Err` is the reason; the caller refuses the
+/// submit with it.
 pub fn capture_issuers(msg: &Message) -> Result<Vec<String>, String> {
     let Some(cert) = msg.auth_cert.as_deref() else {
         return Ok(Vec::new());
@@ -83,8 +94,11 @@ pub fn capture_issuers(msg: &Message) -> Result<Vec<String>, String> {
         // Legacy single identity JWT: one issuer, nothing to cross-check offline.
         return Ok(required_issuers(msg));
     }
-    use sbo_core::browserid_core::device::AccessPresentation;
-    let pres = AccessPresentation::parse(cert).map_err(|e| format!("presentation: {e}"))?;
+    let chain = ChainPresentation::parse(cert).map_err(|e| format!("presentation: {e}"))?;
+    let Some(pres) = chain.as_access_presentation() else {
+        chain_is_consistent(&chain, msg)?;
+        return Ok(sbo_core::device_attribution::presentation_issuers(&chain));
+    };
     let ac = pres.access_cert.claims();
     let cc = pres.config_cert.claims();
     let wc = pres.warrant.claims();
@@ -110,6 +124,69 @@ pub fn capture_issuers(msg: &Message) -> Result<Vec<String>, String> {
         out.push(cc.iss.clone());
     }
     Ok(out)
+}
+
+/// The offline joins of a managed agent's seven objects, before any capture:
+///
+/// - the envelope signing key is the access cert's certified `access-key`;
+/// - the assertion is signed by that key and names the agent record's
+///   audience;
+/// - the agent record is signed by the manager's config cert key, its
+///   grantee is the access cert's identity, and its `parent` is the hash of
+///   the presented manager grant;
+/// - the manager grant is signed by the owner's config cert key and its
+///   grantee is the record's manager;
+/// - the registration names the record's grantor, manager and grantee, and
+///   its bit is the record's, on the manager grant's list.
+///
+/// Everything else (issuer and registry signatures, windows, narrowing) is
+/// attribution's, with proven keys.
+fn chain_is_consistent(chain: &ChainPresentation, msg: &Message) -> Result<(), String> {
+    use sbo_core::browserid_core::identity::identity_eq;
+    let [link] = chain.links.as_slice() else {
+        return Err("presentation: expected one link between the actor and the root".into());
+    };
+    let ac = chain.access_cert.claims();
+    let rc = link.record.claims();
+    let reg = link.registration.claims();
+    let gc = chain.warrant.claims();
+
+    if ac.access_key.to_chain() != msg.signing_key.to_string() {
+        return Err("presentation: envelope signing key is not the access cert's access-key".into());
+    }
+    chain
+        .assertion
+        .verify(&ac.access_key)
+        .map_err(|e| format!("presentation: assertion not signed by the access-key: {e}"))?;
+    if chain.assertion.audience() != rc.audience {
+        return Err("presentation: assertion audience != agent record audience".into());
+    }
+    link.record
+        .verify(&link.config_cert.claims().public_key)
+        .map_err(|e| format!("presentation: agent record not signed by the manager's config cert key: {e}"))?;
+    if !identity_eq(&rc.grantee, &ac.identity) {
+        return Err("presentation: agent record grantee != access cert identity".into());
+    }
+    if rc.parent != sbo_core::browserid_core::chain::object_hash(chain.warrant.encoded()) {
+        return Err("presentation: agent record parent is not the presented manager grant".into());
+    }
+    chain
+        .warrant
+        .verify(&chain.config_cert.claims().public_key)
+        .map_err(|e| format!("presentation: warrant not signed by the config cert key: {e}"))?;
+    if !identity_eq(&gc.grantee, &rc.manager) {
+        return Err("presentation: warrant grantee != agent record manager".into());
+    }
+    if !identity_eq(&reg.grantor, &rc.grantor)
+        || !identity_eq(&reg.manager, &rc.manager)
+        || !identity_eq(&reg.grantee, &rc.grantee)
+    {
+        return Err("presentation: registration does not name the agent record's grantor, manager and grantee".into());
+    }
+    if reg.status != rc.status || gc.status.as_ref().map(|s| &s.uri) != Some(&reg.status.uri) {
+        return Err("presentation: registration's bit is not the agent record's, on the manager grant's list".into());
+    }
+    Ok(())
 }
 
 /// The on-chain proof's RRSIG window for `domain`, if a valid proof is there.

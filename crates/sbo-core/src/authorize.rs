@@ -35,7 +35,7 @@ use crate::device_attribution::{verify_device_attribution, DeviceAttribution};
 use crate::policy::glob;
 use crate::uri::SboRawUri;
 use crate::resolve::{is_authorized, resolve_controller, Controller, NameRecord};
-use browserid_core::device::AccessPresentation;
+use browserid_core::chain::ChainPresentation;
 
 /// The outcome of an L2 owner-authorization check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,9 +87,11 @@ pub fn encode_auth_evidence_inline(proof: &[u8]) -> String {
 /// Parse the issuer domain (`iss`) from a device-model presentation's access
 /// cert, without verifying its signature. Used to locate conventional
 /// `/sys/dnssec/<issuer>` evidence when `Auth-Evidence` is absent (Authorization
-/// Spec line 140). Returns `None` if the presentation is unparseable.
+/// Spec line 140). Returns `None` if the presentation is unparseable. Reads
+/// four objects or a managed agent's seven (the actor's access cert is first
+/// in both).
 pub fn presentation_issuer(presentation: &str) -> Option<String> {
-    AccessPresentation::parse(presentation)
+    ChainPresentation::parse(presentation)
         .ok()
         .map(|p| p.access_cert.claims().iss.clone())
 }
@@ -98,9 +100,11 @@ pub fn presentation_issuer(presentation: &str) -> Option<String> {
 /// `sbo+raw://…` reference. Read without verifying signatures; the caller checks
 /// it identifies this database (via [`audience_identifies_db`]) and then passes
 /// it as the `expected_audience` the presentation verifier enforces. `None` if
-/// the presentation is unparseable.
+/// the presentation is unparseable. In a managed agent's seven objects this is
+/// the manager grant's audience, which the verifier requires the agent
+/// record's to equal.
 pub fn presentation_audience(presentation: &str) -> Option<String> {
-    AccessPresentation::parse(presentation)
+    ChainPresentation::parse(presentation)
         .ok()
         .map(|p| p.warrant.claims().audience.clone())
 }
@@ -211,6 +215,8 @@ pub fn audience_identifies_db(aud: &str, db: &SboRawUri, db_genesis: Option<&str
     true
 }
 
+use browserid_core::chain::MANAGE_AGENTS;
+
 /// Split a scope string `"<dimension>:<value>"`. Returns `None` for a
 /// malformed (colon-less) scope.
 fn scope_parts(scope: &str) -> Option<(&str, &str)> {
@@ -233,17 +239,26 @@ fn path_glob_matches(pattern: &str, path: &str) -> bool {
 /// than [`glob::MAX_WILDCARDS`] wildcard segments (audit 2026-11 Q38). An
 /// **empty** scope list authorizes NOTHING (Q40 (b)): a ledger warrant must
 /// carry at least one `action:` / `sign:sbo:` scope.
+///
+/// `manage:agents` (browserid §5, §6.6 invariant 15) is a marker, never a
+/// permission: the list is read as if it were absent. So a manager may
+/// present its own grant here, constrained by that grant's other scopes, and
+/// a list holding nothing but the marker authorizes nothing, as an empty one
+/// does. Any other `manage:` scope is unrecognized and fails closed.
 pub fn scopes_authorize(
     scopes: &[String],
     action: &str,
     path: &str,
     content_schema: Option<&str>,
 ) -> bool {
-    if scopes.is_empty() {
+    if scopes.iter().all(|sc| sc == MANAGE_AGENTS) {
         return false;
     }
     let (mut acts, mut paths, mut schemas) = (Vec::new(), Vec::new(), Vec::new());
     for sc in scopes {
+        if sc == MANAGE_AGENTS {
+            continue; // the marker: grants nothing, restricts nothing
+        }
         match scope_parts(sc) {
             Some(("action", v)) => acts.push(v),
             Some(("path", v)) => {
@@ -286,6 +301,10 @@ pub fn scopes_authorize(
 /// remaining SBO-layer authorization: that the warrant's scopes permit THIS
 /// write's action/path/schema. On success returns the effective author
 /// (`attr.email`): the grantee, or the grantor under `as:<grantor>`.
+///
+/// For a managed agent `attr.scopes` are the agent record's (the innermost
+/// record), so a write the manager grant would allow but the agent record
+/// does not is refused here, and the author is the agent.
 ///
 /// Audience-identifies-database is checked by the caller *before* verification
 /// (it must pass the DB-matching audience as the presentation's
