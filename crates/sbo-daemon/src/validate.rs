@@ -423,11 +423,23 @@ pub fn resolve_issuer_evidence(msg: &Message, state: &dyn StateView, issuer: &st
 /// an `sbo-path` ref like `/sys/dnssec/<issuer>`: the final segment is the
 /// object id, the rest the path. Creator-independent (the object is
 /// self-authenticating, so any creator's copy is equivalent).
+///
+/// At submit, a refresh this node has accepted and not yet landed is read in
+/// place of the confirmed copy when the record will admit it there
+/// ([`StateView::pending_replacement`]). The read merge would keep a confirmed
+/// copy with no HLC, and every refresh so far carries none, so a write needing
+/// an issuer whose proof had lapsed was checked against the lapsed copy and
+/// refused, taking its own refresh down with it: the proof could never be
+/// renewed. The refresh goes onto the record ahead of the write, so replay
+/// reads the same proof.
 pub fn fetch_evidence_object(state: &dyn StateView, ref_path: &str) -> Option<Vec<u8>> {
     let (path_str, id_str) = ref_path.trim_end_matches('/').rsplit_once('/')?;
     let path = SboPath::parse(&format!("{path_str}/")).ok()?;
     let id = Id::new(id_str).ok()?;
-    let obj = state.get_object(&path, &id).ok()??;
+    let obj = match state.pending_replacement(&path, &id) {
+        Some(p) => p,
+        None => state.get_object(&path, &id).ok()??,
+    };
     Some(obj.payload)
 }
 

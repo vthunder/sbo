@@ -32,6 +32,18 @@ pub trait StateView {
         id: &Id,
     ) -> Result<Option<StoredObject>, DbError>;
 
+    /// The write this node has accepted at `(path, id)` and not yet landed,
+    /// when the record will put it in place of the confirmed value: the same
+    /// creator, and not behind it in the HLC order (with an HLC missing on
+    /// either side the record admits the later write; `validate::lww_admits`).
+    /// Unlike [`StateView::get_object`] this ignores the read merge's
+    /// missing-HLC rule, so use it only for objects that are interchangeable
+    /// whoever's copy they are and checked on read, such as issuer evidence.
+    /// A confirmed-only view has none.
+    fn pending_replacement(&self, _path: &Path, _id: &Id) -> Option<StoredObject> {
+        None
+    }
+
     /// Resolve the effective policy governing `path` (nearest ancestor, then root).
     fn resolve_policy(&self, path: &Path) -> Result<Option<Policy>, DbError>;
 
@@ -192,6 +204,20 @@ impl<'a> StateView for Overlay<'a> {
         Ok(merge(pending, confirmed))
     }
 
+    fn pending_replacement(&self, path: &Path, id: &Id) -> Option<StoredObject> {
+        let p = self.pending_at(path, id)?;
+        match self.db.get_object(path, id).ok().flatten() {
+            None => Some(p.clone()),
+            Some(c) if c.creator.as_str() != p.creator.as_str() => None,
+            Some(c) => {
+                let both_timed = [&p.hlc, &c.hlc]
+                    .iter()
+                    .all(|h| h.as_deref().is_some_and(|h| sbo_core::hlc::Hlc::parse(h).is_ok()));
+                (!both_timed || overlay_wins(p, &c)).then(|| p.clone())
+            }
+        }
+    }
+
     fn resolve_policy(&self, path: &Path) -> Result<Option<Policy>, DbError> {
         Ok(self.resolve_policy_entry(path)?.map(|e| e.policy))
     }
@@ -282,6 +308,34 @@ mod tests {
         let dir = tempdir().unwrap();
         let db = StateDb::open(dir.path()).unwrap();
         (dir, db)
+    }
+
+    #[test]
+    fn pending_replacement_follows_what_the_record_will_admit() {
+        let (_dir, db) = open_db();
+        // Confirmed without an HLC (an evidence refresh before HLCs): the read
+        // merge keeps the confirmed value, but the record will admit the
+        // pending write in its place, so it is the replacement.
+        let confirmed = obj("/sys/dnssec/", "browserid.me", "sys-node@mingo.place", None, 1);
+        db.put_object(&confirmed).unwrap();
+        let pending = obj("/sys/dnssec/", "browserid.me", "sys-node@mingo.place", None, 2);
+        let overlay = Overlay::new(&db, vec![pending.clone()]);
+        assert_eq!(overlay.get_object(&pending.path, &pending.id).unwrap().unwrap().object_hash, [1; 32]);
+        assert_eq!(overlay.pending_replacement(&pending.path, &pending.id).unwrap().object_hash, [2; 32]);
+        // Another creator cannot take the slot: no replacement.
+        let squat = obj("/sys/dnssec/", "browserid.me", "mallory@mingo.place", None, 3);
+        assert!(Overlay::new(&db, vec![squat.clone()]).pending_replacement(&squat.path, &squat.id).is_none());
+        // Both timed: the HLC order decides.
+        let (_dir2, db2) = open_db();
+        let timed = obj("/sys/dnssec/", "x.test", "sys-node@mingo.place", Some("20.0"), 4);
+        db2.put_object(&timed).unwrap();
+        let older = obj("/sys/dnssec/", "x.test", "sys-node@mingo.place", Some("10.0"), 5);
+        assert!(Overlay::new(&db2, vec![older.clone()]).pending_replacement(&older.path, &older.id).is_none());
+        let newer = obj("/sys/dnssec/", "x.test", "sys-node@mingo.place", Some("30.0"), 6);
+        assert_eq!(Overlay::new(&db2, vec![newer.clone()]).pending_replacement(&newer.path, &newer.id).unwrap().object_hash, [6; 32]);
+        // Nothing pending, or a confirmed-only view: none.
+        assert!(Overlay::new(&db, vec![]).pending_replacement(&pending.path, &pending.id).is_none());
+        assert!(db.pending_replacement(&pending.path, &pending.id).is_none());
     }
 
     #[test]
