@@ -23,7 +23,11 @@ app_id = 9530             # the app id a submission is for when none is named
 ```
 
 or `SBO_LOCAL_CHAIN=/path/to/chain` in the environment. `[light_client]` and
-`[rpc]` are ignored.
+`[rpc]` are not used, but the config still needs them (any values, for
+example `network = "local"`, `http_port = 7007`, `endpoints = []`,
+`timeout_secs = 5`): without them the file does not load, and the daemon
+silently falls back to its defaults. `crates/sbo-daemon/tests/preconfirm_e2e.rs`
+is a complete working setup.
 
 To accept writes from email identities the node needs its own key, as on any
 chain (Genesis Specification, Setting up a repository):
