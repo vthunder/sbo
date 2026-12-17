@@ -40,6 +40,23 @@ pub struct RpcClient {
     debug_save_raw: bool,
 }
 
+
+/// The record's clock moves with every block, not only blocks that carry
+/// writes: an empty block's inclusion time is read too, or deadlines counted
+/// on the record (a review window ending in silence, a delivery not made in
+/// time) would not pass until somebody wrote. Applying an empty block changes
+/// no state, so a time that cannot be read is no consistency risk: the last
+/// known time stays, still a lower bound.
+fn empty_block_time<E: std::fmt::Display>(read: Result<u64, E>, block_number: u64) -> Option<i64> {
+    match read {
+        Ok(ms) => Some((ms / 1000) as i64),
+        Err(e) => {
+            tracing::debug!("Block {} (no writes) timestamp unavailable: {}", block_number, e);
+            None
+        }
+    }
+}
+
 impl RpcClient {
     pub fn new(config: RpcConfig, verbose: bool, verbose_decode: bool, debug_save_raw: bool) -> Self {
         Self { config, client: None, verbose, verbose_decode, debug_save_raw }
@@ -188,7 +205,7 @@ impl RpcClient {
             return Ok(BlockData {
                 block_number,
                 transactions: Vec::new(),
-                timestamp: None,
+                timestamp: empty_block_time(block.timestamp().await, block_number),
             });
         }
 
@@ -221,7 +238,7 @@ impl RpcClient {
             return Ok(BlockData {
                 block_number,
                 transactions: Vec::new(),
-                timestamp: None,
+                timestamp: empty_block_time(block.timestamp().await, block_number),
             });
         }
 
