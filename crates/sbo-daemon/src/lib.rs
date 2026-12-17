@@ -9,6 +9,7 @@ pub mod lc;
 pub mod rpc;
 pub mod turbo;
 pub mod submit_queue;
+pub mod preconfirm;
 pub mod sync;
 pub mod mirror;
 pub mod ipc;

@@ -28,20 +28,65 @@
 //! that is acceptable; the guarantee is only about a single node not reordering
 //! its own dependent writes.
 //!
-//! # Durability (flagged, intentionally not solved here)
+//! # Durability (bean sbo-9dxd: preconfirmations)
 //!
-//! Writes sit in this **in-memory** queue between accept and DA-submit. A crash
-//! (or a shutdown mid-batch) in that window loses the un-submitted bytes — the
-//! client re-submits on non-confirmation. This is the *same durability class* as
-//! the existing in-memory pending pool (`pending::PendingPool`); we deliberately
-//! do NOT add queue persistence (a durable WAL) now. If stronger durability is
-//! wanted, persist the queue to disk on enqueue and replay on startup.
+//! An accepted write is a promise to its writer (the daemon answers it with a
+//! signed preconfirmation), so the queue is kept on disk when it is opened
+//! with a directory ([`SubmitQueue::open`]): each entry is written before
+//! `enqueue` returns and removed only once its batch is final. On start the
+//! entries still on disk are queued again, in order, and resubmitted. A batch
+//! that was submitted but not seen final before a crash is submitted again:
+//! the same message twice is harmless on replay (the second is not newer).
+//!
+//! Each entry carries the object hashes of the writes in it, so the daemon can
+//! say where a write is ([`SubmitQueue::status`]) and keep its pending overlay
+//! entry until the batch is final ([`crate::pending::PendingPool::mark_landed`]).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{Mutex, Notify};
+
+/// Where a write accepted by this daemon is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteStatus {
+    /// Waiting for a batch.
+    Queued,
+    /// In a batch sent to the DA layer, not yet final.
+    Submitted { submission_id: String },
+    /// In a final block.
+    Landed { block: Option<u64>, at: i64 },
+}
+
+/// One accepted write (or a node refresh) waiting to be submitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedEntry {
+    /// Order of acceptance; also the entry's file name on disk.
+    pub seq: u64,
+    pub app_id: Option<u32>,
+    pub wire: Vec<u8>,
+    /// Object hashes (sha256 of each message's bytes) of the writes in `wire`.
+    pub hashes: Vec<[u8; 32]>,
+}
+
+/// A batch drained from the queue: the concatenated wire, and what is in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Batch {
+    pub app_id: Option<u32>,
+    pub bytes: Vec<u8>,
+    pub seqs: Vec<u64>,
+    pub hashes: Vec<[u8; 32]>,
+}
+
+/// How long a landed write's status is remembered.
+const LANDED_KEPT_SECS: i64 = 3600;
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
 
 /// Ordered DA submission queue: accepted writes' wire bytes in submission order.
 ///
@@ -51,21 +96,79 @@ use tokio::sync::{Mutex, Notify};
 /// concatenating entries yields a single valid `parse_batch` payload whose
 /// messages come back out in enqueue order.
 pub struct SubmitQueue {
-    /// `(app_id, wire)` — the DA target the write belongs to, so a node that
-    /// follows several databases batches per target while keeping each
-    /// target's submission order.
-    inner: Mutex<VecDeque<(Option<u32>, Vec<u8>)>>,
+    /// Entries in submission order; each names its DA target (`app_id`), so a
+    /// node that follows several databases batches per target while keeping
+    /// each target's submission order.
+    inner: Mutex<VecDeque<QueuedEntry>>,
     /// Wakes the scheduler when the queue transitions from empty → non-empty, so
     /// the idle case awaits instead of busy-spinning.
     notify: Notify,
+    /// Where entries are kept until their batch is final (`None`: memory only).
+    dir: Option<PathBuf>,
+    next_seq: AtomicU64,
+    /// Where each accepted write is, by object hash.
+    status: std::sync::Mutex<HashMap<[u8; 32], WriteStatus>>,
+    /// Told when a batch is final, so its writes' overlay entries can go.
+    pending: std::sync::Mutex<Option<crate::pending::SharedPending>>,
 }
 
 impl SubmitQueue {
+    /// A queue in memory only (tests, tools).
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(VecDeque::new()),
             notify: Notify::new(),
+            dir: None,
+            next_seq: AtomicU64::new(1),
+            status: Default::default(),
+            pending: Default::default(),
         })
+    }
+
+    /// A queue kept in `dir`. Entries already there (accepted before a
+    /// restart, not yet final) are queued again in their order.
+    pub fn open(dir: &Path) -> std::io::Result<Arc<Self>> {
+        std::fs::create_dir_all(dir)?;
+        let mut entries = Vec::new();
+        for f in std::fs::read_dir(dir)? {
+            let path = f?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("entry") {
+                continue;
+            }
+            match read_entry(&path) {
+                Ok(e) => entries.push(e),
+                Err(e) => tracing::error!("submit queue: {} cannot be read, left in place: {e}", path.display()),
+            }
+        }
+        entries.sort_by_key(|e| e.seq);
+        let next = entries.last().map(|e| e.seq + 1).unwrap_or(1);
+        let status = entries.iter().flat_map(|e| e.hashes.iter().map(|h| (*h, WriteStatus::Queued))).collect();
+        if !entries.is_empty() {
+            tracing::info!("submit queue: {} accepted write(s) from before the restart are queued again", entries.len());
+        }
+        Ok(Arc::new(Self {
+            inner: Mutex::new(entries.into()),
+            notify: Notify::new(),
+            dir: Some(dir.to_path_buf()),
+            next_seq: AtomicU64::new(next),
+            status: std::sync::Mutex::new(status),
+            pending: Default::default(),
+        }))
+    }
+
+    /// The pending overlay, told when a batch is final.
+    pub fn set_pending(&self, pending: crate::pending::SharedPending) {
+        *self.pending.lock().unwrap() = Some(pending);
+    }
+
+    /// What is queued now, in order (to stage it again after a restart).
+    pub async fn entries(&self) -> Vec<QueuedEntry> {
+        self.inner.lock().await.iter().cloned().collect()
+    }
+
+    /// Where the write with this object hash is, if this daemon accepted it.
+    pub fn status(&self, hash: &[u8; 32]) -> Option<WriteStatus> {
+        self.status.lock().unwrap().get(hash).cloned()
     }
 
     /// Enqueue one accepted write's wire bytes at the tail (submission order).
@@ -76,10 +179,62 @@ impl SubmitQueue {
     /// Enqueue a write destined for the database on `app_id` (`None` = the
     /// default target).
     pub async fn enqueue_for(&self, app_id: Option<u32>, wire: Vec<u8>) {
-        self.inner.lock().await.push_back((app_id, wire));
+        if let Err(e) = self.enqueue_write(app_id, wire, Vec::new()).await {
+            tracing::error!("submit queue: an entry could not be kept on disk: {e}");
+        }
+    }
+
+    /// Enqueue an accepted write and the object hashes of its messages. When
+    /// the queue is kept on disk, the entry is written before this returns:
+    /// an error means it was not queued.
+    pub async fn enqueue_write(&self, app_id: Option<u32>, wire: Vec<u8>, hashes: Vec<[u8; 32]>) -> std::io::Result<()> {
+        let mut q = self.inner.lock().await;
+        let entry = QueuedEntry { seq: self.next_seq.fetch_add(1, AtomicOrdering::SeqCst), app_id, wire, hashes };
+        if let Some(dir) = &self.dir {
+            write_entry(dir, &entry)?;
+        }
+        {
+            let mut status = self.status.lock().unwrap();
+            for h in &entry.hashes {
+                status.insert(*h, WriteStatus::Queued);
+            }
+        }
+        q.push_back(entry);
+        drop(q);
         // notify_one stores a permit if no waiter is parked, so a wakeup racing
         // an enqueue is never lost.
         self.notify.notify_one();
+        Ok(())
+    }
+
+    fn submitted(&self, batch: &Batch, submission_id: &str) {
+        let mut status = self.status.lock().unwrap();
+        for h in &batch.hashes {
+            status.insert(*h, WriteStatus::Submitted { submission_id: submission_id.to_string() });
+        }
+    }
+
+    /// A batch is final: its writes have landed, its entries leave the disk,
+    /// and their overlay entries may go once replay has applied them.
+    fn finished(&self, batch: &Batch, block: Option<u64>) {
+        let now = now_secs();
+        {
+            let mut status = self.status.lock().unwrap();
+            for h in &batch.hashes {
+                status.insert(*h, WriteStatus::Landed { block, at: now });
+            }
+            status.retain(|_, s| !matches!(s, WriteStatus::Landed { at, .. } if now - *at > LANDED_KEPT_SECS));
+        }
+        if let Some(pending) = self.pending.lock().unwrap().as_ref() {
+            if let Ok(mut pool) = pending.write() {
+                pool.mark_landed(&batch.hashes, now);
+            }
+        }
+        if let Some(dir) = &self.dir {
+            for seq in &batch.seqs {
+                let _ = std::fs::remove_file(entry_path(dir, *seq));
+            }
+        }
     }
 
     /// Drain the head run of the queue — every leading write bound for the
@@ -90,19 +245,17 @@ impl SubmitQueue {
     ///
     /// The result is a valid multi-message batch: `parse_batch` splits it back
     /// into the same messages in the same order (see the round-trip unit test).
-    pub async fn drain_batch(&self) -> Option<(Option<u32>, Vec<u8>)> {
+    pub async fn drain_batch(&self) -> Option<Batch> {
         let mut q = self.inner.lock().await;
-        let (target, _) = q.front()?;
-        let target = *target;
-        let mut batch = Vec::new();
-        while let Some((t, _)) = q.front() {
-            if *t != target {
-                break;
-            }
-            let (_, wire) = q.pop_front().expect("front exists");
-            batch.extend_from_slice(&wire);
+        let target = q.front()?.app_id;
+        let mut batch = Batch { app_id: target, bytes: Vec::new(), seqs: Vec::new(), hashes: Vec::new() };
+        while q.front().is_some_and(|e| e.app_id == target) {
+            let e = q.pop_front().expect("front exists");
+            batch.bytes.extend_from_slice(&e.wire);
+            batch.seqs.push(e.seq);
+            batch.hashes.extend(e.hashes);
         }
-        Some((target, batch))
+        Some(batch)
     }
 
     /// Current queued entry count (not byte size). For tests/metrics.
@@ -118,6 +271,46 @@ impl SubmitQueue {
     async fn wait(&self) {
         self.notify.notified().await;
     }
+}
+
+fn entry_path(dir: &Path, seq: u64) -> PathBuf {
+    dir.join(format!("{seq:020}.entry"))
+}
+
+/// On disk: one JSON line (`seq`, `app_id`, `hashes` in hex), then the wire.
+fn write_entry(dir: &Path, e: &QueuedEntry) -> std::io::Result<()> {
+    let header = serde_json::json!({
+        "seq": e.seq,
+        "app_id": e.app_id,
+        "hashes": e.hashes.iter().map(hex::encode).collect::<Vec<_>>(),
+    });
+    let mut bytes = serde_json::to_vec(&header).map_err(std::io::Error::other)?;
+    bytes.push(b'\n');
+    bytes.extend_from_slice(&e.wire);
+    let path = entry_path(dir, e.seq);
+    let tmp = path.with_extension("tmp");
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, &path)
+}
+
+fn read_entry(path: &Path) -> std::io::Result<QueuedEntry> {
+    let bytes = std::fs::read(path)?;
+    let bad = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, why.to_string());
+    let nl = bytes.iter().position(|b| *b == b'\n').ok_or_else(|| bad("no header line"))?;
+    let header: serde_json::Value = serde_json::from_slice(&bytes[..nl]).map_err(|e| bad(&e.to_string()))?;
+    let seq = header["seq"].as_u64().ok_or_else(|| bad("no seq"))?;
+    let app_id = header["app_id"].as_u64().map(|a| a as u32);
+    let mut hashes = Vec::new();
+    for h in header["hashes"].as_array().ok_or_else(|| bad("no hashes"))? {
+        let raw = hex::decode(h.as_str().unwrap_or_default()).map_err(|e| bad(&e.to_string()))?;
+        hashes.push(raw.try_into().map_err(|_| bad("a hash is not 32 bytes"))?);
+    }
+    Ok(QueuedEntry { seq, app_id, wire: bytes[nl + 1..].to_vec(), hashes })
 }
 
 /// Result of polling a DA submission's on-chain status for the finality barrier.
@@ -189,7 +382,7 @@ pub async fn run_scheduler<S: DaSubmitter>(
 ) {
     loop {
         // (1) Get the next batch, idling on the notify while empty (no spin).
-        let (app_id, batch) = loop {
+        let batch = loop {
             if let Some(b) = queue.drain_batch().await {
                 break b;
             }
@@ -203,7 +396,7 @@ pub async fn run_scheduler<S: DaSubmitter>(
         // drop this (un-confirmed) batch and exit — the client re-submits on
         // non-confirmation (see the durability note at the top of this module).
         tokio::select! {
-            _ = submit_and_await_finalized(&submitter, app_id, &batch, &config) => {}
+            _ = submit_and_await_finalized(&queue, &submitter, &batch, &config) => {}
             _ = shutdown.notified() => return,
         }
     }
@@ -213,20 +406,21 @@ pub async fn run_scheduler<S: DaSubmitter>(
 /// errors with doubling backoff and treats poll errors as transient (keeps
 /// polling) — never advances until finalization is observed.
 async fn submit_and_await_finalized<S: DaSubmitter>(
+    queue: &SubmitQueue,
     submitter: &S,
-    app_id: Option<u32>,
-    batch: &[u8],
+    batch: &Batch,
     config: &SchedulerConfig,
 ) {
     // Submit, retrying forever with backoff until accepted.
     let mut backoff = config.initial_backoff;
     let submission_id = loop {
-        match submitter.submit_batch(app_id, batch).await {
+        match submitter.submit_batch(batch.app_id, &batch.bytes).await {
             Ok(id) => {
                 tracing::info!(
                     "DA batch submitted ({} bytes), submission_id={id}; awaiting finality",
-                    batch.len()
+                    batch.bytes.len()
                 );
+                queue.submitted(batch, &id);
                 break id;
             }
             Err(e) => {
@@ -246,6 +440,7 @@ async fn submit_and_await_finalized<S: DaSubmitter>(
                     "DA batch {submission_id} finalized in block {:?}",
                     status.block_number
                 );
+                queue.finished(batch, status.block_number);
                 return;
             }
             Ok(_) => { /* not finalized yet — keep waiting */ }
@@ -356,7 +551,7 @@ Signature: {sig}\n\
         assert_eq!(q.len().await, 4);
 
         // Drain the whole queue into one batch.
-        let (_, batch) = q.drain_batch().await.expect("non-empty");
+        let batch = q.drain_batch().await.expect("non-empty").bytes;
         assert!(q.is_empty().await, "drain must empty the queue");
 
         // The batch is the exact multi-message format parse_batch splits: the
@@ -383,7 +578,7 @@ Signature: {sig}\n\
         q.enqueue(entry_a).await;
         q.enqueue(wire_msg("b1", "{\"y\":1}")).await;
 
-        let (_, batch) = q.drain_batch().await.unwrap();
+        let batch = q.drain_batch().await.unwrap().bytes;
         let messages = sbo_core::wire::parse_batch(&batch).unwrap();
         let ids: Vec<&str> = messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["a1", "a2", "b1"]);
@@ -402,7 +597,7 @@ Signature: {sig}\n\
     impl DaSubmitter for FakeSubmitter {
         async fn submit_batch(
         &self,
-        app_id: Option<u32>,
+        _app_id: Option<u32>,
         data: &[u8],
     ) -> Result<String, String> {
             self.submitted.lock().await.push(data.to_vec());
@@ -490,9 +685,42 @@ Signature: {sig}\n\
         q.enqueue_for(Some(506), b"b".to_vec()).await;
         q.enqueue_for(Some(530), b"c".to_vec()).await;
         q.enqueue_for(Some(506), b"d".to_vec()).await;
-        assert_eq!(q.drain_batch().await, Some((Some(506), b"ab".to_vec())));
-        assert_eq!(q.drain_batch().await, Some((Some(530), b"c".to_vec())));
-        assert_eq!(q.drain_batch().await, Some((Some(506), b"d".to_vec())));
+        let next = |b: Option<Batch>| b.map(|b| (b.app_id, b.bytes));
+        assert_eq!(next(q.drain_batch().await), Some((Some(506), b"ab".to_vec())));
+        assert_eq!(next(q.drain_batch().await), Some((Some(530), b"c".to_vec())));
+        assert_eq!(next(q.drain_batch().await), Some((Some(506), b"d".to_vec())));
         assert!(q.drain_batch().await.is_none());
+    }
+
+    /// An accepted write is a promise: kept on disk until its batch is final,
+    /// queued again (in order, with its hashes) when the daemon starts.
+    #[tokio::test]
+    async fn the_queue_outlives_a_restart_until_the_batch_is_final() {
+        let dir = tempfile::tempdir().unwrap();
+        let (h1, h2) = ([1u8; 32], [2u8; 32]);
+        {
+            let q = SubmitQueue::open(dir.path()).unwrap();
+            q.enqueue_write(Some(506), b"one".to_vec(), vec![h1]).await.unwrap();
+            q.enqueue_write(Some(506), b"two".to_vec(), vec![h2]).await.unwrap();
+            assert_eq!(q.status(&h1), Some(WriteStatus::Queued));
+        }
+        // A restart: both come back, in order.
+        let q = SubmitQueue::open(dir.path()).unwrap();
+        let got = q.entries().await;
+        assert_eq!(got.iter().map(|e| e.wire.as_slice()).collect::<Vec<_>>(), [b"one".as_slice(), b"two"]);
+        assert_eq!(got[1].hashes, vec![h2]);
+        assert_eq!(q.status(&h2), Some(WriteStatus::Queued));
+        // New entries number after them.
+        q.enqueue_write(Some(506), b"three".to_vec(), vec![]).await.unwrap();
+        assert!(q.entries().await[2].seq > got[1].seq);
+
+        // Submitted, then final: the entries leave the disk and the writes have landed.
+        let batch = q.drain_batch().await.unwrap();
+        assert_eq!(batch.bytes, b"onetwothree".to_vec());
+        q.submitted(&batch, "sub-1");
+        assert_eq!(q.status(&h1), Some(WriteStatus::Submitted { submission_id: "sub-1".into() }));
+        q.finished(&batch, Some(77));
+        assert!(matches!(q.status(&h1), Some(WriteStatus::Landed { block: Some(77), .. })));
+        assert!(SubmitQueue::open(dir.path()).unwrap().entries().await.is_empty());
     }
 }

@@ -69,6 +69,8 @@ impl RepoApi for SpendCounter {
         self.submits.fetch_add(1, Ordering::SeqCst);
         self.last_len.store(data.len(), Ordering::SeqCst);
         Ok(SubmitResultView {
+            hashes: vec![],
+            preconfirmation: None,
             submission_id: String::new(),
             accepted: true,
             pending: true,

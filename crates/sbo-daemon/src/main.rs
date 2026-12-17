@@ -166,6 +166,9 @@ struct DaemonState {
     /// Fail-closed revocation checks for submitted presentations (browserid
     /// §6.3) — submission-gate only; replay stays deterministic (status.rs).
     status_checker: std::sync::Arc<sbo_daemon::status::StatusChecker>,
+    /// The node's own key (`[node] key_file`), loaded at start: it signs the
+    /// preconfirmation each accepted write is answered with.
+    node_key: Option<std::sync::Arc<sbo_core::crypto::SigningKey>>,
 }
 
 impl DaemonState {
@@ -206,6 +209,22 @@ impl DaemonState {
             std::sync::Arc::new(std::sync::RwLock::new(gate))
         };
 
+        // Accepted writes are kept on disk until their batch is final
+        // (preconfirmations, bean sbo-9dxd).
+        let pending: SharedPending = std::sync::Arc::new(std::sync::RwLock::new(PendingPool::new()));
+        let submit_queue = sbo_daemon::submit_queue::SubmitQueue::open(&Config::sbo_dir().join("submit-queue"))?;
+        submit_queue.set_pending(pending.clone());
+        let node_key = match config.node.key_file.as_ref() {
+            Some(path) => match load_checkpoint_key(path) {
+                Ok(key) => Some(std::sync::Arc::new(key)),
+                Err(e) => {
+                    tracing::error!("[node] key_file could not be loaded, so accepted writes are not preconfirmed: {e}");
+                    None
+                }
+            },
+            None => None,
+        };
+
         Ok(Self {
             config,
             repos,
@@ -213,10 +232,11 @@ impl DaemonState {
             rpc,
             turbo,
             turbo_config,
-            pending: std::sync::Arc::new(std::sync::RwLock::new(PendingPool::new())),
+            pending,
             trust_gate,
-            submit_queue: sbo_daemon::submit_queue::SubmitQueue::new(),
+            submit_queue,
             status_checker: std::sync::Arc::new(sbo_daemon::status::StatusChecker::new()),
+            node_key,
         })
     }
 }
@@ -462,8 +482,53 @@ fn read_object_list(
     Ok(views)
 }
 
+impl DaemonState {
+    /// After a restart, the writes still in the submit queue were promised:
+    /// serve them as pending again, in their order, as `/v1/submit` did. Not
+    /// validated again (they were when accepted; replay decides as always).
+    fn restage_queued(&self, entries: &[sbo_daemon::submit_queue::QueuedEntry]) {
+        use sbo_daemon::validate::{message_to_stored_object, L2Context};
+        let now = unix_now();
+        let mut staged = 0;
+        for entry in entries {
+            let Some(repo) = self.repos.list().find(|r| entry.app_id.is_none_or(|a| r.uri.app_id.0 == a)) else {
+                continue;
+            };
+            let Ok(db) = repo.state_db() else { continue };
+            let snapshot = self.pending.read().unwrap().snapshot();
+            let mut overlay = sbo_daemon::state_view::Overlay::new(&db, snapshot);
+            let Ok(parsed) = sbo_core::wire::parse_batch_raw(&entry.wire) else { continue };
+            let mut objs = Vec::new();
+            for (msg, raw) in parsed {
+                let l2 = L2Context::for_block(Some(now), &overlay).with_db(repo.uri.clone(), repo.expected_genesis.clone());
+                let hash = sbo_core::sha256(raw);
+                if let Some(obj) = message_to_stored_object(&msg, repo.head, Some(&overlay as &dyn sbo_daemon::state_view::StateView), hash, &l2) {
+                    overlay.stage(obj.clone());
+                    objs.push((obj, hash));
+                }
+            }
+            let mut pool = self.pending.write().unwrap();
+            for (obj, hash) in objs {
+                pool.insert(obj, hash, now);
+                staged += 1;
+            }
+        }
+        if staged > 0 {
+            tracing::info!("{staged} queued write(s) from before the restart are pending again");
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl RepoApi for DaemonState {
+    fn submission(&self, hash: &str) -> Result<Option<sbo_daemon::http::SubmissionView>, ApiError> {
+        let raw: [u8; 32] = hex::decode(hash)
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| ApiError::bad_request("hash is a write's hex object hash"))?;
+        Ok(self.submit_queue.status(&raw).map(|s| sbo_daemon::http::SubmissionView::of(hash, &s)))
+    }
+
     fn read_gate_reason(&self) -> Option<String> {
         let gate = self.trust_gate.read().ok()?;
         if gate.is_gated() {
@@ -757,6 +822,7 @@ impl RepoApi for DaemonState {
             }
             refresh_wires.push(wire);
         }
+        let client_count = client_raws.len();
         messages.extend(client_messages);
         raws.extend(client_raws);
 
@@ -834,6 +900,9 @@ impl RepoApi for DaemonState {
             .last()
             .map(|(_, h)| hex::encode(h))
             .unwrap_or_default();
+        // Every message's object hash, refreshes first (they are queued first).
+        let all_hashes: Vec<[u8; 32]> = raws.iter().map(|r| sbo_core::sha256(r)).collect();
+        let (refresh_hashes, client_hashes) = all_hashes.split_at(raws.len() - client_count);
         {
             let mut pool = self.pending.write().unwrap();
             for (obj, hash) in staged {
@@ -853,10 +922,21 @@ impl RepoApi for DaemonState {
         // + this in-memory queue until the batch lands. A crash before DA-submit
         // loses it (client re-submits on non-confirmation) — same class as the
         // pending pool. Not persisted deliberately (see submit_queue.rs).
+        // Kept on disk before the write is answered: a preconfirmation is a
+        // promise, and must outlive a restart.
+        let mut refresh_hashes = refresh_hashes.iter();
         for wire in refresh_wires {
-            self.submit_queue.enqueue_for(app_id, wire).await;
+            let n = sbo_core::wire::parse_batch_raw(&wire).map(|m| m.len()).unwrap_or(0);
+            let hashes: Vec<[u8; 32]> = refresh_hashes.by_ref().take(n).copied().collect();
+            self.submit_queue
+                .enqueue_write(app_id, wire, hashes)
+                .await
+                .map_err(|e| ApiError::internal(format!("the submit queue could not keep the write: {e}")))?;
         }
-        self.submit_queue.enqueue_for(app_id, data).await;
+        self.submit_queue
+            .enqueue_write(app_id, data, client_hashes.to_vec())
+            .await
+            .map_err(|e| ApiError::internal(format!("the submit queue could not keep the write: {e}")))?;
         if !evidence_refreshed.is_empty() {
             tracing::info!(
                 "refreshed issuer DNSSEC evidence ahead of a write on {}: {}",
@@ -864,14 +944,29 @@ impl RepoApi for DaemonState {
                 evidence_refreshed.join(", ")
             );
         }
+        let hashes: Vec<String> = client_hashes.iter().map(hex::encode).collect();
+        let preconfirmation = self.node_key.as_ref().map(|key| {
+            sbo_daemon::preconfirm::Preconfirmation {
+                repo: repo.display_uri.clone(),
+                hashes: hashes.clone(),
+                checked_at: repo.head,
+                issued_at: now,
+                land_by: now + sbo_daemon::preconfirm::LAND_WITHIN_SECS,
+                node: self.config.node.name.clone(),
+            }
+            .signed(key)
+        });
         Ok(SubmitResultView {
             // No DA submission_id at accept time — the real id belongs to the
             // batch the scheduler submits later. Clients track acceptance by
-            // `hash` (the write's object hash) and confirm via reads.
+            // `hash` (the write's object hash) and confirm via reads or
+            // `/v1/submission`.
             submission_id: String::new(),
             accepted: true,
             pending: true,
             hash: last_hash,
+            hashes,
+            preconfirmation,
             evidence_refreshed,
         })
     }
@@ -1488,7 +1583,10 @@ async fn run_daemon(config: Config, verbose: VerboseFlags, debug: DebugFlags) ->
     }
 
     // Initialize state
-    let state = Arc::new(RwLock::new(DaemonState::new(config.clone()).await?));
+    let state = DaemonState::new(config.clone()).await?;
+    let queued = state.submit_queue.entries().await;
+    state.restage_queued(&queued);
+    let state = Arc::new(RwLock::new(state));
 
     // Start light client manager
     {

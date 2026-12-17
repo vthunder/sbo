@@ -136,7 +136,29 @@ Everything an indexer returns — object bytes, proofs, manifests, snapshots, ch
 4. **A verified proof is still only a claim about a root.** Passing the checks above establishes that the proof is consistent with `state_root`; whether `state_root` is one the client trusts is the separate [freshness](#verifiable-queries) check, and an indexer that serves a consistent proof against a root of its own invention has proven nothing.
 5. **Transport does not help.** TLS to an indexer authenticates the indexer, not its honesty; the rules above apply to a trusted operator's indexer as much as to a stranger's, because an indexer is an acceleration, never an authority.
 - **Checkpoint trust is inherited, not created here.** A client that accepts a checkpoint root to avoid replay inherits that checkpoint's trust model (ZK proof, committee, optimistic, or trusted indexer; see the State Commitment Specification). Maximum assurance comes from independent replay.
-- **Tip is untrusted and local.** Decisions with security weight (acting on a moderation or membership state) should read confirmed, proven state — not the optimistic tip.
+- **Tip is untrusted and local.** Decisions with security weight (acting on a moderation or membership state) should read confirmed, proven state — not the optimistic tip. The one exception is a tip write a node has **preconfirmed** (below), and only to the extent the reader accepts that node's promise.
+
+### Preconfirmations (non-normative: what the reference daemon offers)
+
+A node that accepts a write at `POST /v1/submit` has validated it against confirmed state plus its pending writes, and serves it at once as tip (`confirmed: false`). When the node has a key (`[node] key_file`), it answers with a **preconfirmation**: its signed promise that the writes, named by object hash, will be in a final block by `land_by`. The reference daemon keeps every accepted write on disk until its batch is final, so the promise survives a restart, and answers `GET /v1/submission?hash=` with `queued`, `submitted` or `landed` (and the block).
+
+What a preconfirmation is and is not:
+
+- **It is not a sequencer.** Replay is unchanged: every client still decides every write from the bytes, and anyone may still post to the DA layer directly. The promise can be lost to a conflicting write that reaches the record another way first (for a single-writer path, there is none to lose to), or broken by the node failing to land the write.
+- **It is accountable.** The signed text names the repository, the hashes, the confirmed block the writes were checked against, and `land_by`. A preconfirmation whose writes are not on the record by `land_by` is a broken promise anyone can show from the signature and the record.
+- **Readers choose.** An application may act on a preconfirmed tip write from a node it trusts (deals, messages, payments that can be undone), and still wait for confirmed state where it cannot afford the node to be wrong.
+
+The signed bytes are lines of text, one `hash:` line per write in order:
+
+```text
+sbo-preconfirmation-v1
+repo: <the repository's URI>
+checked-at: <block>
+issued-at: <UNIX seconds>
+land-by: <UNIX seconds>
+node: <the node's name, or empty>
+hash: <hex object hash>
+```
 
 ## Privacy Considerations
 

@@ -219,6 +219,13 @@ pub struct SubmitResultView {
     /// Hex `object_hash` of the accepted write; clients can poll for it to flip
     /// to `confirmed: true`.
     pub hash: String,
+    /// Every accepted message's hex `object_hash`, in order (`hash` is the last).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hashes: Vec<String>,
+    /// The node's signed promise that these writes will land
+    /// (`crate::preconfirm`), when the node has a key (`[node] key_file`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preconfirmation: Option<serde_json::Value>,
     /// Issuer domains whose `/sys/dnssec/<domain>` evidence this node refreshed
     /// (and enqueued ahead of the write) because the on-chain copy would not
     /// have covered the write's inclusion. Empty when nothing was needed.
@@ -296,6 +303,38 @@ pub trait RepoApi: Send + Sync + 'static {
     /// Validate, stage and enqueue a write for `repo` (`None` = the sole
     /// followed repo). Ensures issuer DNSSEC evidence first (`evidence.rs`).
     async fn submit(&self, repo: Option<&str>, data: Vec<u8>) -> Result<SubmitResultView, ApiError>;
+
+    /// Where a write this node accepted is, by its hex object hash. `None`
+    /// when this node does not know it (never accepted it here, or it landed
+    /// long ago: read the object instead).
+    fn submission(&self, _hash: &str) -> Result<Option<SubmissionView>, ApiError> {
+        Ok(None)
+    }
+}
+
+/// `GET /v1/submission?hash=`: where a write this node accepted is.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct SubmissionView {
+    pub hash: String,
+    /// `queued` (waiting for a batch), `submitted` (in a batch, not yet final)
+    /// or `landed` (in a final block).
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<String>,
+}
+
+impl SubmissionView {
+    pub fn of(hash: &str, status: &crate::submit_queue::WriteStatus) -> Self {
+        use crate::submit_queue::WriteStatus::*;
+        let (state, block, submission_id) = match status {
+            Queued => ("queued", None, None),
+            Submitted { submission_id } => ("submitted", None, Some(submission_id.clone())),
+            Landed { block, .. } => ("landed", *block, None),
+        };
+        Self { hash: hash.to_string(), state, block, submission_id }
+    }
 }
 
 
@@ -470,6 +509,7 @@ pub fn create_router_with<S: RepoApi>(state: HttpState<S>, options: HttpOptions)
         .route("/v1/object", get(get_object_v1::<S>))
         .route("/v1/list", get(list_objects_v1::<S>))
         .route("/v1/submit", post(submit_v1::<S>))
+        .route("/v1/submission", get(submission_v1::<S>))
         .route("/v1/state-root", get(state_root_v1::<S>))
         .route("/v1/head", get(head_v1::<S>))
         .route("/v1/sync-points", get(sync_points_v1::<S>))
@@ -610,6 +650,25 @@ async fn submit_v1<S: RepoApi>(
     let result = state.submit(q.repo.as_deref(), body.to_vec()).await?;
     Ok(Json(result))
 }
+#[derive(Debug, Deserialize)]
+pub struct SubmissionParams {
+    pub hash: String,
+}
+
+/// `GET /v1/submission?hash=` — where a write this node accepted is; 404
+/// when it does not know the write.
+async fn submission_v1<S: RepoApi>(
+    State(state): State<HttpState<S>>,
+    Query(q): Query<SubmissionParams>,
+) -> Result<Json<SubmissionView>, ApiError> {
+    let state = state.read().await;
+    check_read_gate(&*state)?;
+    match state.submission(q.hash.trim())? {
+        Some(view) => Ok(Json(view)),
+        None => Err(ApiError::not_found("this node does not know that write")),
+    }
+}
+
 /// Query params for `GET /v1/state-root`.
 #[derive(Debug, Deserialize)]
 pub struct StateRootParams {
@@ -812,6 +871,8 @@ mod tests {
         }
         async fn submit(&self, _repo: Option<&str>, _data: Vec<u8>) -> Result<SubmitResultView, ApiError> {
             Ok(SubmitResultView {
+                hashes: vec![],
+                preconfirmation: None,
                 submission_id: "sub-123".to_string(),
                 accepted: true,
                 pending: true,

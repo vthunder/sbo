@@ -111,6 +111,8 @@ impl RepoApi for MockState {
     async fn submit(&self, _repo: Option<&str>, _data: Vec<u8>) -> Result<SubmitResultView, ApiError> {
         *self.submits.lock().unwrap() += 1;
         Ok(SubmitResultView {
+            hashes: vec![],
+            preconfirmation: None,
             submission_id: String::new(),
             accepted: true,
             pending: true,

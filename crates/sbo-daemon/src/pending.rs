@@ -9,10 +9,13 @@
 //! `state-root` always reflects the last confirmed block; overlay objects are
 //! flagged `confirmed: false` so the UI can render them as pending.
 //!
-//! Eviction is **TTL-only** (no dependency-cascade handling): an entry is
-//! dropped when its write confirms (reconciliation) or when its TTL elapses
-//! (failed submission / lost an LWW race). The pool is transient — lost on
-//! restart, which is acceptable.
+//! Eviction (no dependency-cascade handling): an entry is dropped when its
+//! write confirms (reconciliation); when its batch is final and replay has
+//! still not applied it after a grace period (it was refused on replay, or
+//! lost an LWW race); or after a long backstop. It is NOT dropped while its
+//! write waits in the submit queue or for finality: the daemon has promised
+//! it (a preconfirmation), and the queue is kept on disk. After a restart the
+//! daemon stages the queued writes here again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -20,9 +23,11 @@ use std::sync::{Arc, RwLock};
 use sbo_core::message::{Id, Path};
 use sbo_core::state::StoredObject;
 
-/// Default time-to-live for a pending entry (~3 Avail blocks). A write that
-/// never confirms within this window is swept.
+/// How long an entry stays once its batch is final, for replay to apply it.
 pub const DEFAULT_TTL_SECS: i64 = 60;
+
+/// The longest an entry stays at all, whatever its batch is doing.
+pub const MAX_PENDING_SECS: i64 = 30 * 60;
 
 /// A shared handle to the pending pool. Uses `std::sync::RwLock` (not the async
 /// tokio one) so it can be locked from the synchronous read helpers and from
@@ -36,8 +41,10 @@ struct PendingEntry {
     /// SHA-256 of the full re-serialized wire bytes — matches the `object_hash`
     /// the sync task computes when the write confirms (used for reconciliation).
     object_hash: [u8; 32],
-    /// Unix seconds when the write was accepted (for TTL sweeping).
+    /// Unix seconds when the write was accepted (for the backstop).
     submitted_at: i64,
+    /// When its batch was final, once it is.
+    landed_at: Option<i64>,
 }
 
 /// In-memory pool of pending writes, keyed by `(path, id)`.
@@ -65,6 +72,7 @@ impl PendingPool {
                 obj,
                 object_hash,
                 submitted_at: now,
+                landed_at: None,
             },
         );
     }
@@ -85,12 +93,23 @@ impl PendingPool {
         }
     }
 
-    /// Evict entries older than `ttl` seconds (writes that never confirmed).
-    /// Returns the number swept.
+    /// The batch holding these writes is final: replay has `ttl` seconds
+    /// (see [`Self::sweep_expired`]) to apply them before their entries go.
+    pub fn mark_landed(&mut self, hashes: &[[u8; 32]], now: i64) {
+        for e in self.entries.values_mut().filter(|e| hashes.contains(&e.object_hash)) {
+            e.landed_at.get_or_insert(now);
+        }
+    }
+
+    /// Evict entries whose batch was final more than `ttl` seconds ago and
+    /// that replay never applied, and any entry older than
+    /// [`MAX_PENDING_SECS`]. Returns the number swept.
     pub fn sweep_expired(&mut self, now: i64, ttl: i64) -> usize {
         let before = self.entries.len();
-        self.entries
-            .retain(|_, e| now.saturating_sub(e.submitted_at) < ttl);
+        self.entries.retain(|_, e| {
+            let landed_long_ago = e.landed_at.is_some_and(|at| now.saturating_sub(at) >= ttl);
+            !landed_long_ago && now.saturating_sub(e.submitted_at) < MAX_PENDING_SECS
+        });
         before - self.entries.len()
     }
 
@@ -199,13 +218,20 @@ mod tests {
     }
 
     #[test]
-    fn sweep_evicts_only_expired() {
+    fn a_write_stays_pending_until_its_batch_is_final_and_a_grace_has_passed() {
         let mut pool = PendingPool::new();
-        pool.insert(obj("/c/x/", "old", None, 1), [1; 32], 0);
-        pool.insert(obj("/c/x/", "new", None, 2), [2; 32], 100);
-        let swept = pool.sweep_expired(120, DEFAULT_TTL_SECS);
-        assert_eq!(swept, 1);
-        assert_eq!(pool.len(), 1);
+        pool.insert(obj("/c/x/", "waiting", None, 1), [1; 32], 0);
+        pool.insert(obj("/c/x/", "landed", None, 2), [2; 32], 0);
+        // Still queued or awaiting finality: kept however long it takes.
+        assert_eq!(pool.sweep_expired(600, DEFAULT_TTL_SECS), 0);
+        // Its batch is final; replay has the grace to apply it.
+        pool.mark_landed(&[[2; 32]], 600);
+        assert_eq!(pool.sweep_expired(600 + DEFAULT_TTL_SECS - 1, DEFAULT_TTL_SECS), 0);
+        assert_eq!(pool.sweep_expired(600 + DEFAULT_TTL_SECS, DEFAULT_TTL_SECS), 1);
+        assert!(pool.object_at(&Path::parse("/c/x/").unwrap(), &Id::new("waiting").unwrap()).is_some());
+        // The backstop.
+        assert_eq!(pool.sweep_expired(MAX_PENDING_SECS, DEFAULT_TTL_SECS), 1);
+        assert!(pool.is_empty());
     }
 
     #[test]
