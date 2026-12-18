@@ -588,6 +588,9 @@ impl SyncEngine {
         let mut head_time: Option<i64> = None;
 
         // 4. Process each transaction
+        // Each write's place in the block, in the order the block carries
+        // them (StoredObject::position): counted over every SBO message.
+        let mut block_position: u32 = 0;
         for data in rpc_block_data {
             tx_count += data.transactions.len();
             // The block's DA inclusion time, used by the L2 attribution layer.
@@ -769,6 +772,8 @@ impl SyncEngine {
                     }
                 };
 
+                let tx_base = block_position;
+                block_position = block_position.saturating_add(messages.len() as u32);
                 for repo in matching_repos {
                     // Bootstrap gate (Genesis Spec §Bootstrap Window, §Failure;
                     // Q7 (a), Q33 (b)). While the repo has no root policy the
@@ -791,7 +796,8 @@ impl SyncEngine {
                         Some(prefix_len) => prefix_len,
                         None => continue,
                     };
-                    for (msg, raw) in messages.iter().skip(skip) {
+                    for (i, (msg, raw)) in messages.iter().enumerate().skip(skip) {
+                        let position = tx_base.saturating_add(i as u32);
                         // The signature covers the received header block (minus
                         // the Signature line) as it was sent, not a reconstruction.
                         if let Err(e) = sbo_core::message::verify_received(msg, raw) {
@@ -903,7 +909,7 @@ impl SyncEngine {
                         // Write to filesystem and update state. Pass the same
                         // L2 context so creator derivation (attributed-email)
                         // matches what validation used.
-                        self.write_object(repo, msg, raw, block_number, &l2, &mut touched_objects)?;
+                        self.write_object(repo, msg, raw, block_number, Some(position), &l2, &mut touched_objects)?;
                     }
                 }
             }
@@ -1160,7 +1166,7 @@ impl SyncEngine {
                 "[{}] GENESIS {:?} {}{} → structural:✓ applied",
                 block_number, m.action, m.path, m.id
             );
-            self.write_object(repo, &m, raw, block_number, &l2, touched)?;
+            self.write_object(repo, &m, raw, block_number, None, &l2, touched)?;
         }
         tracing::warn!(
             "GENESIS accepted for repo {} at block {}: {:?}, sys {}, genesisHash {}",
@@ -1329,6 +1335,7 @@ impl SyncEngine {
         msg: &sbo_core::message::Message,
         raw: &[u8],
         block_number: u64,
+        position: Option<u32>,
         l2: &crate::validate::L2Context,
         touched: &mut TouchedObjects,
     ) -> crate::Result<()> {
@@ -1429,7 +1436,8 @@ impl SyncEngine {
         let uri = repo.uri.to_string();
         let state_db = self.state_dbs.get(&uri).map(|a| a.as_ref());
         let state_view = state_db.map(|d| d as &dyn crate::state_view::StateView);
-        if let Some(stored_obj) = message_to_stored_object(msg, block_number, state_view, object_hash, l2) {
+        if let Some(mut stored_obj) = message_to_stored_object(msg, block_number, state_view, object_hash, l2) {
+            stored_obj.position = position;
             // Reconcile the mempool overlay: this write is now confirmed, so
             // drop its (or any superseded) shadow at the same (path, id).
             if let Ok(mut pool) = self.pending.write() {

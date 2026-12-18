@@ -276,7 +276,7 @@ A deadline is a time. A write met it when its inclusion time is at or before the
 
 Nothing here depends on block numbers. A repository needs only an order, a time for each write that the writer did not choose, and a current time; a data-availability chain supplies all three, and so can any other ledger that readers accept.
 
-The reference daemon returns the first as `time` on `GET /v1/object` and `GET /v1/list`, and the second from `GET /v1/head`. An object's inclusion time is not part of the state root, so a node that loaded its state from a snapshot holds times it has not itself derived.
+The reference daemon returns the first as `time` on `GET /v1/object` and `GET /v1/list`, and the second from `GET /v1/head`. It also returns a confirmed object's `position`: its message index among the SBO writes in its block, in the order the block carries them (a batch's messages in batch order). With `block` it is the record's order ("within a block the lower message index", State Commitment §Slot occupancy): a reader that needs to know which of two entries came first sorts by `(block, position)`, never by `id` or time. An object's inclusion time is not part of the state root, so a node that loaded its state from a snapshot holds times it has not itself derived.
 
 ### The authoring instant (assertion only)
 

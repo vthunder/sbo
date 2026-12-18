@@ -107,6 +107,12 @@ pub struct ObjectView {
     /// one stored before the daemon kept this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<i64>,
+    /// The entry's place among the writes in its block (0 first). With
+    /// `block`, the record's order: sort by `(block, position)` to say what
+    /// came after what. Absent for an unconfirmed entry, and for one stored
+    /// before the daemon kept this (until the record is replayed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
     /// Whose grant the write was made under, when that is not `creator`: the
     /// person an agent acted for, as the node verified it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -811,6 +817,7 @@ mod tests {
             content_schema: Some("community.v1".to_string()),
             block: 7,
             time: None,
+            position: None,
             grantor: None,
             hlc: None,
             prev: None,

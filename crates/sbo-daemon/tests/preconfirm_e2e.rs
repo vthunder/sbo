@@ -304,3 +304,47 @@ async fn an_accepted_write_is_preconfirmed_survives_a_kill_and_lands() {
     })
     .await;
 }
+
+/// The record's order inside a block is served: two writes accepted one after
+/// the other land in that order by `(block, position)`, whatever their ids say.
+#[tokio::test]
+async fn writes_land_in_the_order_accepted_and_say_their_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let sys = SigningKey::from_bytes(&[11; 32]);
+    let mut node = setup(dir.path(), &sys, [12; 32]);
+    node.start();
+    let enc = |s: &str| s.replace('+', "%2B").replace(':', "%3A").replace('/', "%2F");
+    let names = node.url(&format!("/v1/object?repo={}&path=%2Fsys%2Fnames%2F&id=sys", enc(URI)));
+    wait_for("the genesis", 120, || {
+        let u = names.clone();
+        async move { (get(u).await?.0 == 200).then_some(()) }
+    })
+    .await;
+    // "zz" first, then "aa", in one submission so they share a block:
+    // sorting by id would put them the wrong way round.
+    let mut batch = post_write(&sys, "zz");
+    batch.extend(post_write(&sys, "aa"));
+    let r = reqwest::Client::new()
+        .post(node.url(&format!("/v1/submit?repo={}", enc(URI))))
+        .body(batch)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "submit");
+    let mut placed = Vec::new();
+    for id in ["zz", "aa"] {
+        let u = node.url(&format!("/v1/object?repo={}&path=%2Fsys%2Fe2e%2F&id={id}", enc(URI)));
+        let o = wait_for("the write to land", 120, || {
+            let u = u.clone();
+            async move {
+                let (s, o) = get(u).await?;
+                (s == 200 && o["confirmed"].as_bool() == Some(true)).then_some(o)
+            }
+        })
+        .await;
+        let place = (o["block"].as_u64().unwrap(), o["position"].as_u64().expect("a confirmed entry says its place"));
+        placed.push(place);
+    }
+    assert_eq!(placed[0].0, placed[1].0, "one submission, one block: {placed:?}");
+    assert!(placed[0].1 < placed[1].1, "first in the submission, first in the block: {placed:?}");
+}

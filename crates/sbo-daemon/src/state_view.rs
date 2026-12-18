@@ -297,6 +297,7 @@ mod tests {
             owner_ref: Some(creator.to_string()),
             block_number: 1,
             inclusion_time: None,
+            position: None,
             grantor: None,
             object_hash: [hash; 32],
             hlc: hlc.map(|s| s.to_string()),

@@ -41,6 +41,14 @@ pub struct StoredObject {
     /// root (the trie leaf is `object_hash`), like `block_number`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inclusion_time: Option<i64>,
+    /// The write's place among the writes the record included in its block
+    /// (0 first), in the order the block carries them: with `block_number`,
+    /// the record's order of writes. Readers that act on order ("this came
+    /// after that") sort by `(block_number, position)`, never by id. `None` for
+    /// an entry stored before this field existed (or from a snapshot), until
+    /// the record is replayed. Not part of the state root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
     /// Whose grant the write was made under, when that is not the author: the
     /// warrant grantor behind an agent's write, as attribution verified it at
     /// inclusion. `None` for a write its author made in its own name. It

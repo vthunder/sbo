@@ -302,6 +302,7 @@ fn put_obj(db: &StateDb, path: &str, id: &str, schema: &str, payload: &[u8]) {
         owner_ref: Some("sys".to_string()),
         block_number: 1,
         inclusion_time: None,
+        position: None,
         grantor: None,
         object_hash: [7u8; 32],
         hlc: None,
